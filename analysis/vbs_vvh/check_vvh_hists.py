@@ -563,51 +563,29 @@ def make_sig_syst_fig(histo_sig, histo_sig_up, histo_sig_down, systematic_name, 
     return fig
 
 
-# High score region (ABCD region A) for the one-bin systematic plots: 2d hist, its category, the two axes
-# The cuts are the ABCD_WP of analysis_processor_semilep.py (x is the DNN score, y the VBS variable), the region is x >= x_cut and y >= y_cut
-HIGH_SCORE_REGION = {
-    "3l" : {"hist" : "abcd2d_3lChsum3", "cat" : "3l_chsum3", "x" : "dnn_score", "y" : "vbs_score",
-            "cuts" : {"r2" : (0.54, 0.06), "r3" : (0.75, 0.87)}},
-    "2l" : {"hist" : "abcd2d_2lH", "cat" : "2lOSSF_nFJ1_massHi_Zp5Hp5VBSp5", "x" : "dnn_score", "y" : "vbs_mjj",
-            "cuts" : {"r2" : (0.52, 1200.0), "r3" : (0.54, 800.0)}},
-}
+# High score region for the one-bin systematic plots: the ABCD region A category of the processor (cut at its ABCD_WP)
+HIGH_SCORE_REGION = {"3l" : "3l_chsum3_A", "2l" : "2lOSSF_nFJ1_massHi_Zp5Hp5VBSp5_A"}
 
-# Signal yield (sum of weights and variance, flow bins included) for one systematic layer
-#   - var_or_region: name of a 1d hist (whole category), or the HIGH_SCORE_REGION dict with the (x_cut, y_cut) to use
-def get_sig_yield(histo_dict, grp_dict, var_or_region, cat, systematic, cuts=None):
-    if isinstance(var_or_region, str):
-        h = histo_dict[var_or_region][{"systematic":systematic, "category":cat, "lepflav":sum}]
-    else:
-        h = histo_dict[var_or_region["hist"]][{"systematic":systematic, "category":var_or_region["cat"]}]
+# Signal yield (sum of weights and variance, flow bins included) of a category for one systematic layer, from a 1d hist
+def get_sig_yield(histo_dict, grp_dict, var, cat, systematic):
+    h = histo_dict[var][{"systematic":systematic, "category":cat, "lepflav":sum}]
     h = plt_tools.group(h, "process", "process_grp", grp_dict)[{"process_grp":"Signal"}]
-    val = h.values(flow=True)
-    var = h.variances(flow=True)
-    if isinstance(var_or_region, str):
-        return val.sum(), var.sum()
-    # Index of the cut bin in the flow arrays (+1 for the underflow), the cuts should be on bin edges
-    idx = []
-    for ax_name, cut in zip([var_or_region["x"], var_or_region["y"]], cuts):
-        ax = h.axes[ax_name]
-        if not np.isclose(ax.edges, cut).any(): print(f"WARNING: cut {cut} is not on a bin edge of {ax_name}, it will be rounded")
-        idx.append(ax.index(cut) + 1)
-    return val[idx[0]:, idx[1]:].sum(), var[idx[0]:, idx[1]:].sum()
+    return h.values(flow=True).sum(), h.variances(flow=True).sum()
 
 # One-bin version of the signal systematic figure (one plot for the whole category, one for the high score region)
-def make_onebin_syst_plots(histo_dict, grp_dict, systematic_name, channel, run, cat_lst, save_dir_path):
+def make_onebin_syst_plots(histo_dict, grp_dict, systematic_name, channel, cat_lst, save_dir_path):
     def onebin(val_var, label):
         h = hist.Hist(hist.axis.Regular(1, 0, 1, name="onebin", label=label), storage="weight")
         h.view().value[0] = val_var[0]
         h.view().variance[0] = val_var[1]
         return h
-    region = HIGH_SCORE_REGION[channel]
-    cuts = region["cuts"][run]
     var = SYST_VARS_ALWAYS[channel][0]
-    jobs = [(var, cat, f"{cat} (all events)", f"{cat}__onebin_all") for cat in cat_lst]
-    jobs.append((region, None, f"{region['cat']}: {region['x']} >= {cuts[0]:g}, {region['y']} >= {cuts[1]:g}", f"{region['cat']}__onebin_highscore"))
+    jobs = [(cat, f"{cat} (all events)", f"{cat}__onebin_all") for cat in cat_lst]
+    jobs.append((HIGH_SCORE_REGION[channel], f"{HIGH_SCORE_REGION[channel]} (ABCD region A)", f"{HIGH_SCORE_REGION[channel]}__onebin_highscore"))
     os.makedirs(save_dir_path, exist_ok=True)
     rows = []
-    for var_or_region, cat, label, name in jobs:
-        ylds = {s: get_sig_yield(histo_dict, grp_dict, var_or_region, cat, s, cuts) for s in ["nominal", f"{systematic_name}Up", f"{systematic_name}Down"]}
+    for cat, label, name in jobs:
+        ylds = {s: get_sig_yield(histo_dict, grp_dict, var, cat, s) for s in ["nominal", f"{systematic_name}Up", f"{systematic_name}Down"]}
         fig = make_sig_syst_fig(onebin(ylds["nominal"], label), onebin(ylds[f"{systematic_name}Up"], label), onebin(ylds[f"{systematic_name}Down"], label), systematic_name, title=name)
         fig.axes[1].set_xticks([])
         fig.savefig(os.path.join(save_dir_path, name+".png"), bbox_inches='tight')
@@ -1467,7 +1445,7 @@ def main():
             for syst in syst_lst:
                 make_plots(histo_dict,grp_dict,years_to_prepend,SYST_CATS[args.channel],lepflav_bin="all",do_data=True,save_dir_path=f"plots_syst_{args.output_name}/{syst}",systematic_to_show=syst,vars_to_plot=get_syst_vars(histo_dict, args.channel))
                 # One-bin plots (whole category, and the high score region), from the file with the systematic layers
-                onebin_rows += [(syst,) + row for row in make_onebin_syst_plots(histo_dict, grp_dict, syst, args.channel, args.run, SYST_CATS[args.channel], f"plots_syst_{args.output_name}/{syst}/onebin")]
+                onebin_rows += [(syst,) + row for row in make_onebin_syst_plots(histo_dict, grp_dict, syst, args.channel, SYST_CATS[args.channel], f"plots_syst_{args.output_name}/{syst}/onebin")]
             # Summary of the one-bin numbers for all the systematics
             with open(f"plots_syst_{args.output_name}/onebin_summary.txt", "w") as f_out:
                 f_out.write(f"{'systematic':34s} {'region':45s} {'nominal':>9s} {'Up %':>8s} {'Down %':>8s} {'Avg %':>7s} {'Mean %':>8s}\n")

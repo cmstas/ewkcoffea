@@ -48,8 +48,12 @@ YEAR_TOKENS_PER_RUN = {"r2" : ["2016preVFP", "2016postVFP", "2017", "2018"], "r3
 # later on the yield of each region, kappa = 1 + sqrt(sum_i (Y_i - Y_0)^2) / Y_0 (not per event)
 N_PDF_MEMBERS = 100
 
-# Categories for which the 1d histos are also filled with the weight systematic variations (for the systematics plots)
-SYST_1D_CATS = ["3l", "3l_chsum1", "3l_chsum3", "2lOSSF_nFJ1"]
+# Categories for which the 1d histos are also filled with the systematic variations: for the systematics plots, and
+# the ABCD regions at ABCD_WP (<cat>_A..._D), from which export_vbsvvh_stat.py makes the datacard inputs
+SYST_1D_CATS = ["3l", "3l_chsum1", "3l_chsum3", "2lOSSF_nFJ1",
+                "3l_chsum3_A", "3l_chsum3_B", "3l_chsum3_C", "3l_chsum3_D",
+                "3l_chsum1_mjj500_A", "3l_chsum1_mjj500_B", "3l_chsum1_mjj500_C", "3l_chsum1_mjj500_D",
+                "2lOSSF_nFJ1_massHi_Zp5Hp5VBSp5_A"]
 # Variables for which the 1d histos are filled with the weight systematic variations (the other hists only get the nominal, keeps the memory down)
 SYST_1D_VARS = ["dnn_score_3lChsum3", "dnn_score_3lChsum1", "dnn_score_2lH", "vbs_score", "l0_pt"]
 
@@ -150,7 +154,6 @@ class AnalysisProcessor(processor.ProcessorABC):
             "abcd2d_2lH": hist.Hist(
                 hist.axis.StrCategory([], growth=True, name="process", label="process"),
                 hist.axis.StrCategory([], growth=True, name="category", label="category"),
-                hist.axis.StrCategory([], growth=True, name="systematic", label="systematic"),
                 axis.Regular(50, 0, 1, name="dnn_score",   label="DNN score from ABCDnet"),
                 axis.Regular(50, 0, self.mjj_cap, name="vbs_mjj", label="Mjj of vbs"),
                 #axis.Regular(50, 0, 1, name="vbs_score", label="Score of vbs"),
@@ -167,7 +170,6 @@ class AnalysisProcessor(processor.ProcessorABC):
             "abcd2d_3lChsum1": hist.Hist(
                 hist.axis.StrCategory([], growth=True, name="process", label="process"),
                 hist.axis.StrCategory([], growth=True, name="category", label="category"),
-                hist.axis.StrCategory([], growth=True, name="systematic", label="systematic"),
                 axis.Regular(100, 0, 1, name="dnn_score",   label="DNN score from ABCDnet"),
                 axis.Regular(100, 0, 1, name="vbs_score",   label="VBS jets score from tagger"),
                 #axis.Regular(100, 0, self.mjj_cap, name="vbs_mjj", label="Mjj of vbs"),
@@ -176,7 +178,6 @@ class AnalysisProcessor(processor.ProcessorABC):
             "abcd2d_3lChsum3": hist.Hist(
                 hist.axis.StrCategory([], growth=True, name="process", label="process"),
                 hist.axis.StrCategory([], growth=True, name="category", label="category"),
-                hist.axis.StrCategory([], growth=True, name="systematic", label="systematic"),
                 axis.Regular(100, 0, 1, name="dnn_score",   label="DNN score from ABCDnet"),
                 axis.Regular(100, 0, 1, name="vbs_score",   label="VBS jets score from tagger"),
                 #axis.Regular(100, 0, self.mjj_cap, name="vbs_mjj", label="Mjj of vbs"),
@@ -552,7 +553,7 @@ class AnalysisProcessor(processor.ProcessorABC):
 
 
     # The analysis on a given chunk, for the nominal (kin_syst=None) or for one JES/JER/MET-unclustered variation
-    # For a variation only the abcd2d_2lH, abcd2d_3lChsum1 and abcd2d_3lChsum3 planes and the 1d histos of SYST_1D_VARS (in SYST_1D_CATS)
+    # For a variation only the 1d histos of SYST_1D_VARS (in SYST_1D_CATS)
     # are filled, with systematic=<variation>
     def _process_events(self, events, kin_syst=None):
 
@@ -1334,9 +1335,9 @@ class AnalysisProcessor(processor.ProcessorABC):
                 "3l_chsum1",
                 "3l_chsum1_mjj500",
                 "3l_chsum1_mjj500_A",
-                #"3l_chsum1_mjj500_B",
-                #"3l_chsum1_mjj500_C",
-                #"3l_chsum1_mjj500_D",
+                "3l_chsum1_mjj500_B",
+                "3l_chsum1_mjj500_C",
+                "3l_chsum1_mjj500_D",
 
                 "3l_chsum3_A",
                 "3l_chsum3_B",
@@ -1423,7 +1424,7 @@ class AnalysisProcessor(processor.ProcessorABC):
         ######### Fill the 2d ABCDnet histo #########
 
         #fill_abcd_2d = False  # At some point should make this an option
-        fill_abcd_2d = True # At some point should make this an option
+        fill_abcd_2d = (kin_syst is None) # At some point should make this an option (not for a JES/JER/MET variation)
         vbs_mjj_flow = ak.where(vbsjets.mjj<self.mjj_cap,vbsjets.mjj,self.mjj_cap-0.01)
         if fill_abcd_2d:
             # Specify the regions to use for 2d hists
@@ -1435,49 +1436,36 @@ class AnalysisProcessor(processor.ProcessorABC):
             #all_cuts_mask_V = selections.all(cat2lV)
             all_cuts_mask_3lChsum1 = selections.all(cat3lChsum1)
             all_cuts_mask_3lChsum3 = selections.all(cat3lChsum3)
-            # (systematic name, weight variation) to fill:
-            #   - nominal pass: the nominal, and each weight systematic variation (only for signal with --do-systs)
-            #   - JES/JER/MET-unclustered pass: the variation, with the nominal weight
-            if kin_syst is None:
-                fluct_lst_abcd = [("nominal", None)] + [(f"{src}{d}", f"{src}{d}") for src in wgt_syst_lst for d in ["Up","Down"]] + [(name, name) for name in pdf_ratios]
-            else:
-                fluct_lst_abcd = [(kin_syst_hist_name(kin_syst), None)]
-            for syst_2lH, wgt_fluct_2lH in fluct_lst_abcd:
-                self.accumulator["abcd2d_2lH"].fill(
-                    vbs_mjj    = vbs_mjj_flow[all_cuts_mask_H],
-                    dnn_score  = dnn_score_2lH[all_cuts_mask_H],
-                    weight     = get_weight(wgt_fluct_2lH)[all_cuts_mask_H],
-                    process    = histAxisName[all_cuts_mask_H],
-                    category   = cat2lH,
-                    systematic = syst_2lH,
-                )
-            #if kin_syst is None:
-            #    self.accumulator["abcd2d_2lV"].fill(
-            #        vbs_mjj   = vbs_mjj_flow[all_cuts_mask_V],
-            #        dnn_score = dnn_score_2lV[all_cuts_mask_V],
-            #        weight    = weights_obj_base.weight(None)[all_cuts_mask_V],
-            #        process   = histAxisName[all_cuts_mask_V],
-            #        category  = cat2lV,
-            #    )
-            for syst_3lChsum1, wgt_fluct_3lChsum1 in fluct_lst_abcd:
-                self.accumulator["abcd2d_3lChsum1"].fill(
-                    vbs_score  = vbsjets.score[all_cuts_mask_3lChsum1],
-                    dnn_score  = dnn_score_3lChsum1[all_cuts_mask_3lChsum1],
-                    weight     = get_weight(wgt_fluct_3lChsum1)[all_cuts_mask_3lChsum1],
-                    process    = histAxisName[all_cuts_mask_3lChsum1],
-                    category   = cat3lChsum1,
-                    systematic = syst_3lChsum1,
-                )
-            for syst_3lChsum3, wgt_fluct_3lChsum3 in fluct_lst_abcd:
-                weight_3lChsum3 = get_weight(wgt_fluct_3lChsum3)
-                self.accumulator["abcd2d_3lChsum3"].fill(
-                    vbs_score  = vbsjets.score[all_cuts_mask_3lChsum3],
-                    dnn_score  = dnn_score_3lChsum3[all_cuts_mask_3lChsum3],
-                    weight     = weight_3lChsum3[all_cuts_mask_3lChsum3],
-                    process    = histAxisName[all_cuts_mask_3lChsum3],
-                    category   = cat3lChsum3,
-                    systematic = syst_3lChsum3,
-                )
+            # Nominal only: the planes are for the working point optimization (do_abcd_scan.py) and the data-driven closure,
+            # the systematics of the ABCD regions are in the 1d histos of the <cat>_A..._D categories (SYST_1D_CATS)
+            self.accumulator["abcd2d_2lH"].fill(
+                vbs_mjj   = vbs_mjj_flow[all_cuts_mask_H],
+                dnn_score = dnn_score_2lH[all_cuts_mask_H],
+                weight    = weights_obj_base.weight(None)[all_cuts_mask_H],
+                process   = histAxisName[all_cuts_mask_H],
+                category  = cat2lH,
+            )
+            #self.accumulator["abcd2d_2lV"].fill(
+            #    vbs_mjj   = vbs_mjj_flow[all_cuts_mask_V],
+            #    dnn_score = dnn_score_2lV[all_cuts_mask_V],
+            #    weight    = weights_obj_base.weight(None)[all_cuts_mask_V],
+            #    process   = histAxisName[all_cuts_mask_V],
+            #    category  = cat2lV,
+            #)
+            self.accumulator["abcd2d_3lChsum1"].fill(
+                vbs_score = vbsjets.score[all_cuts_mask_3lChsum1],
+                dnn_score = dnn_score_3lChsum1[all_cuts_mask_3lChsum1],
+                weight    = weights_obj_base.weight(None)[all_cuts_mask_3lChsum1],
+                process   = histAxisName[all_cuts_mask_3lChsum1],
+                category  = cat3lChsum1,
+            )
+            self.accumulator["abcd2d_3lChsum3"].fill(
+                vbs_score = vbsjets.score[all_cuts_mask_3lChsum3],
+                dnn_score = dnn_score_3lChsum3[all_cuts_mask_3lChsum3],
+                weight    = weights_obj_base.weight(None)[all_cuts_mask_3lChsum3],
+                process   = histAxisName[all_cuts_mask_3lChsum3],
+                category  = cat3lChsum3,
+            )
 
         # For a JES/JER/MET-unclustered variation, the 1d histos below are only filled for SYST_1D_VARS in SYST_1D_CATS
 
