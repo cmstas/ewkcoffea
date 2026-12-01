@@ -17,6 +17,7 @@
 # CMS_scale_j_Absolute_13TeV), except the b-tag uncorrelated ones, which the processor fills per era
 #
 #   python export_vbsvvh_stat.py --pkl histos/vvh_3l_r2_v5_all.pkl.gz -o vbsvvh_stat_inputs/UF3l_Run2_v5
+#   python export_vbsvvh_stat.py --pkl histos/vvh_2l_r2_all.pkl.gz -c 2lH -o vbsvvh_stat_inputs/UF2l_Run2
 #
 # To use another working point: set it in ABCD_WP in analysis_processor_semilep.py and rerun the processor
 
@@ -34,7 +35,7 @@ import yaml
 
 import ewkcoffea.modules.plotting_tools as plt_tools
 import check_vvh_hists as cvh
-from do_abcd_scan import data_driven_closure, CLOSURE_MIN_STEPS
+from do_abcd_scan import closure_at_cuts, cut_index, CLOSURE_MIN_STEPS
 from analysis_processor_semilep import ABCD_WP
 
 # Signal hypotheses: vbsvvh-stat name -> coupling tag in the process names
@@ -44,10 +45,12 @@ SIGNALS = {
     "Signal_C2V_1p0_C3_10p0" : "c2v1p0_c3_10p0",
 }
 # Channels: the processor's region categories (<cat>_A ... _D), the 1d hist read for them (any hist of SYST_1D_VARS
-# filled in them, its full range), and the 2d plane of the data-driven closure (ABCD_WP key = channel name)
+# filled in them, its full range), the 2d plane of the data-driven closure (ABCD_WP key = channel name), and the
+# default channel tag in vbsvvh-stat
 CHANNELS = {
-    "3lChsum3" : {"cat" : "3l_chsum3",        "hist" : "dnn_score_3lChsum3", "plane" : "abcd2d_3lChsum3"},
-    "3lChsum1" : {"cat" : "3l_chsum1_mjj500", "hist" : "dnn_score_3lChsum1", "plane" : "abcd2d_3lChsum1"},
+    "3lChsum3" : {"cat" : "3l_chsum3",                      "hist" : "dnn_score_3lChsum3", "plane" : "abcd2d_3lChsum3", "tag" : "UF3l"},
+    "3lChsum1" : {"cat" : "3l_chsum1_mjj500",               "hist" : "dnn_score_3lChsum1", "plane" : "abcd2d_3lChsum1", "tag" : "UF3l"},
+    "2lH"      : {"cat" : "2lOSSF_nFJ1_massHi_Zp5Hp5VBSp5", "hist" : "dnn_score_2lH",      "plane" : "abcd2d_2lH",      "tag" : "UF2l"},
 }
 # Backgrounds estimated with the ABCD method (as in do_abcd_scan)
 ABCD_BKGS = ["ttbar", "single-t", "ttX", "rare-top", "DY", "VV", "ewkVV", "VH", "VVV"]
@@ -88,12 +91,6 @@ def region_yields(h1d, cat, systematic="nominal"):
     return out
 
 
-# Bin index of a cut on an axis of the 2d plane (the cut must be a bin edge)
-def edge_index(ax, cut):
-    if not np.isclose(ax.edges, cut).any(): raise Exception(f"Cut {cut} is not a bin edge of {ax.name}")
-    return int(np.argmin(np.abs(ax.edges - cut)))
-
-
 def th1(value, variance):
     h = hist.Hist(hist.axis.Regular(1, 0, 1), storage=hist.storage.Weight())
     h.view()["value"], h.view()["variance"] = [value], [variance]
@@ -105,11 +102,12 @@ def main():
     parser.add_argument("--pkl", required=True, help="Pkl of the processor run on all samples (data, bkg MC, signal) with --do-systs")
     parser.add_argument("-r", "--run", default="r2", choices=["r2", "r3"])
     parser.add_argument("-c", "--channel", default="3lChsum3", choices=list(CHANNELS), help="The ABCD channel (its regions are the processor's <cat>_A..._D, at its ABCD_WP)")
-    parser.add_argument("-t", "--tag", default="UF3l", help="Channel tag in vbsvvh-stat")
+    parser.add_argument("-t", "--tag", default=None, help="Channel tag in vbsvvh-stat (default: UF3l for the 3l channels, UF2l for 2lH)")
     parser.add_argument("-o", "--out-dir", required=True)
     parser.add_argument("--unblind-a", action="store_true", help="Write the data in region A (default: 0, blinded)")
     args = parser.parse_args()
     ch = CHANNELS[args.channel]
+    if args.tag is None: args.tag = ch["tag"]
     cat = ch["cat"]
     run_tag = RUN_TAG[args.run]
     x_cut, y_cut = ABCD_WP[args.channel][args.run]["x_cut"], ABCD_WP[args.channel][args.run]["y_cut"]
@@ -124,8 +122,8 @@ def main():
 
     # Data-driven closure of the working point, in the nominal 2d data plane
     dat_plane = plane[{"process_grp": "Data"}]
-    ix, iy = edge_index(dat_plane.axes[0], x_cut), edge_index(dat_plane.axes[1], y_cut)
-    closure = data_driven_closure(dat_plane.values(flow=False), ix, iy)
+    x_edges, y_edges = dat_plane.axes[0].edges, dat_plane.axes[1].edges
+    closure = closure_at_cuts(dat_plane.values(flow=False), x_edges, y_edges, x_cut, y_cut)
     if closure["delta"] is None:
         sys.exit(f"No data-driven closure for {args.channel} {args.run} at x > {x_cut}, y > {y_cut} (no scheme with {CLOSURE_MIN_STEPS} "
                  f"steps with enough data: {closure['per_scheme']}), the inputs are not written")
@@ -156,6 +154,7 @@ def main():
     bkg = region_yields(h_nom[{"process_grp": ABCD_BKGS}][{"process_grp": sum}], cat)
     dat = region_yields(h_nom[{"process_grp": "Data"}], cat)
     # Sync check: the data in B, C, D of the region categories and of the 2d plane cut at ABCD_WP (A = x >= x_cut and y >= y_cut)
+    ix, iy = cut_index(x_edges, x_cut), cut_index(y_edges, y_cut)
     dat_2d = {"B": dat_plane[:ix, iy:], "C": dat_plane[ix:, :iy], "D": dat_plane[:ix, :iy]}
     for r, h2 in dat_2d.items():
         if not np.isclose(h2.sum(flow=False).value, dat[r][0]):

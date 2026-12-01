@@ -749,6 +749,33 @@ def data_driven_closure(dat_vals, ix_t, iy_t, min_count=CLOSURE_MIN_COUNT, min_s
     return {"delta": abs(done[scheme]["r_mean"]) if scheme else None, "scheme": scheme, "per_scheme": per_scheme}
 
 
+# Bin index of a cut on an axis of a 2d plane: the index of the bin edge at the cut (the cut must be a bin edge),
+# so that bins [0, index) are below the cut. The one way the cuts are turned into bins: for the scan grid (once, in
+# do_abcd_scan) and in export_vbsvvh_stat.py
+def cut_index(edges, cut):
+    idx = int(np.argmin(np.abs(edges - cut)))
+    if not np.isclose(edges[idx], cut): raise Exception(f"Cut {cut} is not a bin edge")
+    return idx
+
+
+# The data-driven closure of the working point x > x_cut, y > y_cut on a 2d data plane (no flow) with these edges
+def closure_at_cuts(dat_vals, x_edges, y_edges, x_cut, y_cut):
+    return data_driven_closure(dat_vals, cut_index(x_edges, x_cut), cut_index(y_edges, y_cut))
+
+
+# The data-driven closure of a scan point (flat index in the scan grid, its bins from results["score_bins"/"constrain_bins"]),
+# computed once and kept in results["closures"]
+# for the guardrail, the datacards and top_working_points.txt (no closure if the scan has no data)
+def scan_point_closure(results, flat_idx):
+    if flat_idx not in results["closures"]:
+        if results["data_vals"] is None:
+            results["closures"][flat_idx] = {"delta": None, "scheme": None, "per_scheme": {}}
+        else:
+            i, j = np.unravel_index(flat_idx, results["significance"].shape)
+            results["closures"][flat_idx] = data_driven_closure(results["data_vals"], results["score_bins"][i], results["constrain_bins"][j])
+    return results["closures"][flat_idx]
+
+
 #   - run: "r2" or "r3", for the luminosity lines; card_tag: name of the channel in the nuisance names (e.g. 3lChsum3_Run2)
 def write_abcd_datacards(histo_sig, histo_abcdbkg, histo_otherbkg, histo_dat, results, constrain_var, abcd_label="", other_label="", output_dir="abcd_scan_plots", n_top=5, min_significance=0, guardrails={}, run="r2", card_tag="VVH"):
     os.makedirs(output_dir, exist_ok=True)
@@ -760,17 +787,14 @@ def write_abcd_datacards(histo_sig, histo_abcdbkg, histo_otherbkg, histo_dat, re
     mjj_edges    = sig_h.axes[constrain_var].edges
     abcdbkg_vals = abcd_h.values(flow=False)
     allbkg_vals  = abcdbkg_vals + other_h.values(flow=False)
-    dat_vals     = histo_dat[{"process_grp": sum}].values(flow=False) if histo_dat is not None else None
-    # The data-driven closure of each top working point (needs data), and the list of the best N_TOP_EXPORT working points
-    # with it, for export_vbsvvh_stat.py --wp-file (the vbsvvh-stat inputs of each, same ranks as dc_wp<rank>)
+    # The data-driven closure of each top working point (from the scan, computed once), and the list of the best
+    # N_TOP_EXPORT working points with it
     closures = {}
     with open(os.path.join(output_dir, "top_working_points.txt"), "w") as f:
         f.write(f"# rank  dnn_score_cut  {constrain_var}_cut  significance  closure_delta  closure_scheme\n")
         for rank, flat_idx in enumerate(top_indices):
             i, j = np.unravel_index(flat_idx, results["significance"].shape)
-            si = int(np.searchsorted(score_edges, results["score_cuts"][i]))
-            mj = int(np.searchsorted(mjj_edges,   results["mjj_cuts"][j]))
-            closures[rank] = data_driven_closure(dat_vals, si, mj) if dat_vals is not None else {"delta": None, "scheme": None, "per_scheme": {}}
+            closures[rank] = scan_point_closure(results, flat_idx)
             delta = closures[rank]["delta"]
             if rank < N_TOP_EXPORT:
                 f.write(f"{rank} {results['score_cuts'][i]:.6g} {results['mjj_cuts'][j]:.6g} {results['significance'][i, j]:.6g} "
@@ -780,8 +804,7 @@ def write_abcd_datacards(histo_sig, histo_abcdbkg, histo_otherbkg, histo_dat, re
         score_cut = results["score_cuts"][i]
         mjj_cut   = results["mjj_cuts"][j]
         sig_val   = results["significance"][i, j]
-        si = int(np.searchsorted(score_edges, score_cut))
-        mj = int(np.searchsorted(mjj_edges,   mjj_cut))
+        si, mj = results["score_bins"][i], results["constrain_bins"][j]
         A_sig        = get_yield(sig_h,   slice(si, None), slice(mj, None))
         A_abcd       = get_yield(abcd_h,  slice(si, None), slice(mj, None))
         B_abcd       = get_yield(abcd_h,  slice(None, si), slice(mj, None))
@@ -1151,11 +1174,10 @@ def get_top_scan_indices(results, n_top=1, min_significance=0.0, max_closure_sd=
     valid_indices = np.where(valid_mask)[0]
     ranked = valid_indices[np.argsort(sig_flat[valid_indices])[::-1]]
     if require_data_closure and results["data_vals"] is not None:
-        # In order of significance, until n_top have a closure (the scan grid is bin i+1 on the score, j+1 on the other variable)
+        # In order of significance, until n_top have a closure
         top_indices = []
         for flat_idx in ranked:
-            i, j = np.unravel_index(flat_idx, results["significance"].shape)
-            if data_driven_closure(results["data_vals"], i+1, j+1)["delta"] is not None: top_indices.append(flat_idx)
+            if scan_point_closure(results, flat_idx)["delta"] is not None: top_indices.append(flat_idx)
             if len(top_indices) == n_top: break
         top_indices = np.array(top_indices, dtype=int)
         print(f"  {len(valid_indices)} scan points pass guard rails, {len(top_indices)} of the best ones with a data-driven closure")
@@ -1377,6 +1399,10 @@ def do_abcd_scan(histo_sig, histo_abcdbkg, histo_otherbkg, constrain_axis_name, 
         "C_data_yield"     : C_data_yield,
         "D_data_yield"     : D_data_yield,
         "data_vals"        : dat_h.values(flow=False) if dat_h is not None else None,
+        # Bin index of each scanned cut (bins [0, index) are below it), computed once here for the whole scan grid
+        "score_bins"       : [cut_index(score_edges, c) for c in score_edges[score_cut_bins]],
+        "constrain_bins"   : [cut_index(mjj_edges, c) for c in mjj_edges[mjj_cut_bins]],   # the constraining variable (VBS score in 3l, m_jj in 2l)
+        "closures"         : {},   # data-driven closure per scan point, filled by scan_point_closure
     }
 
 

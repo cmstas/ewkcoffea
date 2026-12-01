@@ -53,7 +53,7 @@ N_PDF_MEMBERS = 100
 SYST_1D_CATS = ["3l", "3l_chsum1", "3l_chsum3", "2lOSSF_nFJ1",
                 "3l_chsum3_A", "3l_chsum3_B", "3l_chsum3_C", "3l_chsum3_D",
                 "3l_chsum1_mjj500_A", "3l_chsum1_mjj500_B", "3l_chsum1_mjj500_C", "3l_chsum1_mjj500_D",
-                "2lOSSF_nFJ1_massHi_Zp5Hp5VBSp5_A"]
+                "2lOSSF_nFJ1_massHi_Zp5Hp5VBSp5_A", "2lOSSF_nFJ1_massHi_Zp5Hp5VBSp5_B", "2lOSSF_nFJ1_massHi_Zp5Hp5VBSp5_C", "2lOSSF_nFJ1_massHi_Zp5Hp5VBSp5_D"]
 # Variables for which the 1d histos are filled with the weight systematic variations (the other hists only get the nominal, keeps the memory down)
 SYST_1D_VARS = ["dnn_score_3lChsum3", "dnn_score_3lChsum1", "dnn_score_2lH", "vbs_score", "l0_pt"]
 
@@ -523,6 +523,9 @@ class AnalysisProcessor(processor.ProcessorABC):
     # Runs the analysis once for the nominal, and (for signal with --do-systs) once more for each
     # JES/JER/MET-unclustered variation stored in the RDF, with the varied jets/met/fat jets/VBS pair
     def process(self, events):
+
+        # Empty chunk (e.g. a skim file with no events): nothing to do (events.kind[0] below needs an event)
+        if len(events) == 0: return self.accumulator
 
         # The JES/JER/MET-unclustered variations to run (only for signal with --do-systs, the background is from data)
         kin_syst_lst = get_kin_syst_lst(events) if (self._do_systematics and (not self._skip_obj_systematics) and events.kind[0]=="sig") else []
@@ -1318,9 +1321,9 @@ class AnalysisProcessor(processor.ProcessorABC):
                 "2lOSSF_nFJ1_massHi",
                 "2lOSSF_nFJ1_massHi_Zp5Hp5VBSp5",
                 "2lOSSF_nFJ1_massHi_Zp5Hp5VBSp5_A",
-                #"2lOSSF_nFJ1_massHi_Zp5Hp5VBSp5_B",
-                #"2lOSSF_nFJ1_massHi_Zp5Hp5VBSp5_C",
-                #"2lOSSF_nFJ1_massHi_Zp5Hp5VBSp5_D",
+                "2lOSSF_nFJ1_massHi_Zp5Hp5VBSp5_B",
+                "2lOSSF_nFJ1_massHi_Zp5Hp5VBSp5_C",
+                "2lOSSF_nFJ1_massHi_Zp5Hp5VBSp5_D",
 
                 # DY and ttbar CRs
                 "2lOSSF_nFJ1_onZ_0b",
