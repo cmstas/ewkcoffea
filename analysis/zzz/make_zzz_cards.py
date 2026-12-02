@@ -1,6 +1,9 @@
 #!/usr/bin/env python
+"""Make one combine datacard per ZZZ signal region, for ONE pkl file."""
+
 import argparse
 import gzip
+import math
 import os
 import pickle
 import sys
@@ -48,6 +51,7 @@ BKG_PROCS = {
 }
 
 BKG_LNN    = 1.30     # normalisation uncertainty on each background process
+ADD_MCSTAT = True     # one lnN per process per bin from the MC-stat error on its yield
 RATE_FLOOR = 1e-6     # combine rejects rates <= 0; floor them here instead
 VAR        = "njets"  # any fully-filled variable -- the yield is its integral
 
@@ -142,21 +146,31 @@ def region_yields(pkl_path, grp_name, lumi_scale):
         out[region] = {}
         for proc, groups in procs.items():
             total = 0.0
+            var = 0.0
             for group in groups:
                 total += float(ylds[cat][group][0])
-            out[region][proc] = total * lumi_scale
+                err = float(ylds[cat][group][1])
+                var += err * err
+            # get_yields_per_cat returns [yield, sqrt(variance)] per group.  The
+            # groups are disjoint sets of samples, so their errors add in
+            # quadrature.  Scaling multiplies yield and error alike, which leaves
+            # the RELATIVE MC-stat uncertainty unchanged.
+            out[region][proc] = (total * lumi_scale, math.sqrt(var) * lumi_scale)
 
+    # A floored rate keeps no MC-stat error: err/rate against 1e-6 is meaningless,
+    # and an error of 0 is what tells write_card to skip the nuisance.
     floored = []
     for region in out:
         for proc in out[region]:
-            if out[region][proc] <= 0:
-                floored.append((region, proc, out[region][proc]))
-                out[region][proc] = RATE_FLOOR
+            val, err = out[region][proc]
+            if val <= 0:
+                floored.append((region, proc, val))
+                out[region][proc] = (RATE_FLOOR, 0.0)
     return out, floored
 
 
 def write_card(path, bin_name, ylds, note=""):
-    """Write the datacard for ONE region.  ylds is {process: yield}."""
+    """Write the datacard for ONE region.  ylds is {process: (yield, mc-stat error)}."""
     order = process_order()
 
     # combine convention: signals get ids <= 0, backgrounds get ids >= 1.
@@ -175,7 +189,7 @@ def write_card(path, bin_name, ylds, note=""):
     # (blind) limits, so the "data" is the b-only Asimov, NOT S+B.
     obs = 0.0
     for proc in BKG_PROCS:
-        obs += ylds[proc]
+        obs += ylds[proc][0]
 
     def row(label, items):
         text = label
@@ -208,7 +222,7 @@ def write_card(path, bin_name, ylds, note=""):
             bin_cells.append(bin_name)
             proc_cells.append(proc)
             pid_cells.append(pid[proc])
-            rate_cells.append(ylds[proc])
+            rate_cells.append(ylds[proc][0])
         f.write(row("bin", bin_cells))
         f.write(row("process", proc_cells))
         f.write(row("process", pid_cells))
@@ -227,6 +241,24 @@ def write_card(path, bin_name, ylds, note=""):
                 else:
                     cells.append("-")
             f.write(row(f"{nuis} lnN", cells))
+
+        # MC-stat: one lnN per process per bin, kappa = 1 + err/rate.  These are
+        # uncorrelated between processes and between bins, which is right for
+        # disjoint samples and disjoint event sets.  Skipped where the error is 0
+        # (a floored rate) -- that is the only case, since a real process with a
+        # nonzero yield always has a nonzero variance.
+        if ADD_MCSTAT:
+            for proc in order:
+                val, err = ylds[proc]
+                if err <= 0:
+                    continue
+                cells = []
+                for other in order:
+                    if other == proc:
+                        cells.append(1.0 + err / val)
+                    else:
+                        cells.append("-")
+                f.write(row(f"{bin_name}_{proc}_mcstat lnN", cells))
 
 
 def main():
