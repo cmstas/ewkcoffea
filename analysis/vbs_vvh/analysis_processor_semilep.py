@@ -20,10 +20,18 @@ from ewkcoffea.modules.abcd_model import ABCDLightningModule
 import warnings
 warnings.filterwarnings(
     "ignore",
-    message="Missing cross-reference index",
+    message="Missing cross-reference",
     category=RuntimeWarning,
     module="coffea.nanoevents.schemas.nanoaod"
 )
+
+
+# SM ABCD working points, per channel and per run
+ABCD_WP = {
+    "2lH"      : {"r2" : {"x_cut" : 0.52, "y_cut" : 1200.0}, "r3" : {"x_cut" : 0.54, "y_cut" : 800.0}},
+    "3lChsum1" : {"r2" : {"x_cut" : 0.73, "y_cut" : 0.6},    "r3" : {"x_cut" : 0.96, "y_cut" : 0.9}},
+    "3lChsum3" : {"r2" : {"x_cut" : 0.07, "y_cut" : 0.40},   "r3" : {"x_cut" : 0.75, "y_cut" : 0.87}},
+}
 
 def to_vec(obj,with_name="PtEtaPhiMCollection"):
     return ak.zip({
@@ -32,6 +40,18 @@ def to_vec(obj,with_name="PtEtaPhiMCollection"):
         "phi": obj.phi,
         "mass": obj.mass,
     }, with_name=with_name)
+
+
+# True for events with >= njet_min good jets in the nominal OR any JEC/JER variation.
+#   Counts are rebuilt from Jet.isGood / Jet.isGood_<sfx>, not from the njet* branches,
+#   because NanoAODSchema consumes every njet* branch as a collection counter and never
+#   exposes it as a field. Degrades to the nominal-only cut when no variations exist.
+def pass_njet_any_variation(events, njet_min=2):
+    keep = ak.num(events.Jet[events.Jet.isGood == 1]) >= njet_min
+    for f in events.Jet.fields:
+        if f.startswith("isGood_"):
+            keep = keep | (ak.num(events.Jet[events.Jet[f] == 1]) >= njet_min)
+    return keep
 
 # Returns masks for the 4 ABCD regions from the 2d plane
 #     - x_var would generally be your dnn score
@@ -75,6 +95,14 @@ class AnalysisProcessor(processor.ProcessorABC):
                 storage="weight", name="Counts",
             ),
             "abcd2d_3lChsum1": hist.Hist(
+                hist.axis.StrCategory([], growth=True, name="process", label="process"),
+                hist.axis.StrCategory([], growth=True, name="category", label="category"),
+                axis.Regular(100, 0, 1, name="dnn_score",   label="DNN score from ABCDnet"),
+                axis.Regular(100, 0, 1, name="vbs_score",   label="VBS jets score from tagger"),
+                #axis.Regular(100, 0, self.mjj_cap, name="vbs_mjj", label="Mjj of vbs"),
+                storage="weight", name="Counts",
+            ),
+            "abcd2d_3lChsum3": hist.Hist(
                 hist.axis.StrCategory([], growth=True, name="process", label="process"),
                 hist.axis.StrCategory([], growth=True, name="category", label="category"),
                 axis.Regular(100, 0, 1, name="dnn_score",   label="DNN score from ABCDnet"),
@@ -242,6 +270,7 @@ class AnalysisProcessor(processor.ProcessorABC):
 
             "mll_min_afos" : axis.Regular(180, -2, 48, name="mll_min_afos",  label="min mll of all OS pairs"),
             "mll_z" : axis.Regular(180, 0, 150, name="mll_z",  label="mll of the pair of leptons closest to z"),
+            "mll_z_sf" : axis.Regular(180, 0, 150, name="mll_z_sf",  label="mll of SF pair closest to Z (any charge)"),
             "pt_z"  : axis.Regular(180, 0, 150, name="pt_z",   label="pt of the pair of leptons closest to z"),
             "mt_wlep" : axis.Regular(180,-2,298, name="mt_wlep", label="MT of MET and W lep (ie, lep that is not the SFOS Z pair)"),
             "dr_wlepmet" : axis.Regular(180,0,6, name="dr_wlepmet", label="dr between MET and W lep (ie, lep that is not the SFOS Z pair)"),
@@ -265,8 +294,9 @@ class AnalysisProcessor(processor.ProcessorABC):
             "nlep_truth_fake"   : axis.Regular(5, 0, 5, name="nlep_truth_fake",   label="Lep (truth, fake) multiplicity"),
 
             "dnn_score_2lH"      : axis.Regular(180, 0, 1, name="dnn_score_2lH",      label="DNN ABCDnet score for 2l1FJ H region"),
-            "dnn_score_2lV"      : axis.Regular(180, 0, 1, name="dnn_score_2lV",      label="DNN ABCDnet score for 1l1FJ V region"),
+            #"dnn_score_2lV"      : axis.Regular(180, 0, 1, name="dnn_score_2lV",      label="DNN ABCDnet score for 1l1FJ V region"),
             "dnn_score_3lChsum1" : axis.Regular(180, 0, 1, name="dnn_score_3lChsum1", label="DNN ABCDnet score for 3l chargesum=1 region"),
+            "dnn_score_3lChsum3" : axis.Regular(180, 0, 1, name="dnn_score_3lChsum3", label="DNN ABCDnet score for 3l chargesum=3 region"),
 
             "vbs_mjj"       : axis.Regular(180, 0, 4000, name="vbs_mjj",       label="VBS candidate mjj [GeV]"),
             "vbs_absdetajj" : axis.Regular(180, 0, 10,   name="vbs_absdetajj", label="VBS candidate abs delta eta jj"),
@@ -279,7 +309,11 @@ class AnalysisProcessor(processor.ProcessorABC):
             "vbs1_phi" : axis.Regular(180, -3.1416, 3.1416, name="vbs1_phi", label="VBS jet 1 phi"),
             "vbs2_phi" : axis.Regular(180, -3.1416, 3.1416, name="vbs2_phi", label="VBS jet 2 phi"),
 
-
+            "mass_lep_jbscore0"       : axis.Regular(180, 0, 500, name="mass_lep_jbscore0", label="Mass of lep and highest b-score jet"),
+            "mass_bbll_ttbar_closest" : axis.Regular(180, 0, 1000, name="mass_bbll_ttbar_closest", label="Mass of 2b+2l closest to 345 GeV"),
+            "min_dr_leps"    : axis.Regular(180, 0, 5, name="min_dr_leps", label="Min DR between any two leptons"),
+            "mass_3l"        : axis.Regular(180, 0, 1000, name="mass_3l", label="Invariant mass of all 3 leptons"),
+            "min_mll_leps"   : axis.Regular(180, 0, 500, name="min_mll_leps", label="Min invariant mass of any two leptons"),
         }
 
         # Add histograms to dictionary that will be passed on to dict_accumulator
@@ -290,7 +324,8 @@ class AnalysisProcessor(processor.ProcessorABC):
                 hist.axis.StrCategory([], growth=True, name="category", label="category"),
                 hist.axis.StrCategory([], growth=True, name="systematic", label="systematic"),
                 #hist.axis.StrCategory([], growth=True, name="year", label="year"),
-                hist.axis.Integer(0,40, growth=True, name="lepflav", label="lepflav"),
+                #hist.axis.Integer(0,40, growth=True, name="lepflav", label="lepflav"),
+                hist.axis.IntCategory([0,1,2,3,4,5,6], growth=True, name="lepflav", label="n muons"),
                 self._dense_axes_dict[dense_axis_name],
                 storage="weight", # Keeps track of sumw2
                 name="Counts",
@@ -322,7 +357,8 @@ class AnalysisProcessor(processor.ProcessorABC):
         self._siphon_output_path = f"histos/{siphon_out_name}.root"
         self._siphon_bdt_data = siphon_bdt_data
         #self._siphon_selection = ["2lOSSF_nFJ1_massHi_Zp5Hp5VBSp5"] # NOTE this is hard coded
-        self._siphon_selection = ["3l_chsum1_mjj500"] # NOTE this is hard coded
+        #self._siphon_selection = ["3l_chsum1_mjj500"] # NOTE this is hard coded
+        self._siphon_selection = ["3l_chsum3"] # NOTE this is hard coded
         self._bdt_vars = []
         for varname in list(self._dense_axes_dict.keys()):
             self._bdt_vars.append(varname)
@@ -354,17 +390,15 @@ class AnalysisProcessor(processor.ProcessorABC):
         self._models[model_key].eval()
 
     def _run_abcd_inference(self, events, dense_variables_dict, model):
-        if model == "2lH":
-            scaler_path = ewkcoffea_path("data/vvh_abcd_models/single_abcdisco_2l1fj_forH_scaler_params.json")
-            checkpoint_path = ewkcoffea_path("data/vvh_abcd_models/single_abcdisco_2l1fj_forH.ckpt")
-        elif model == "2lV":
-            scaler_path = ewkcoffea_path("data/vvh_abcd_models/single_abcdisco_2l1fj_forV_scaler_params.json")
-            checkpoint_path = ewkcoffea_path("data/vvh_abcd_models/single_abcdisco_2l1fj_forV.ckpt")
-        elif model == "3lChsum1":
-            scaler_path = ewkcoffea_path("data/vvh_abcd_models/single_abcdisco_3lChsum1_scaler_params.json")
-            checkpoint_path = ewkcoffea_path("data/vvh_abcd_models/single_abcdisco_3lChsum1.ckpt")
-        else:
-            raise Exception(f"Unknown model {model}")
+        # All networks are trained per run, so the era is part of the model name (the caching below is keyed on `model`)
+        channel, run_tag = model.rsplit("_", 1)
+        if   channel == "2lH":      stem = f"single_abcdisco_2l1fj_forH_{run_tag}"
+        elif channel == "2lV":      stem = f"single_abcdisco_2l1fj_forV_{run_tag}"
+        elif channel == "3lChsum1": stem = f"single_abcdisco_3lChsum1_{run_tag}"
+        elif channel == "3lChsum3": stem = f"single_abcdisco_3lChsum3_{run_tag}_v1"
+        else: raise Exception(f"Unknown model {model}")
+        scaler_path = ewkcoffea_path(f"data/vvh_abcd_models/{stem}_scaler_params.json")
+        checkpoint_path = ewkcoffea_path(f"data/vvh_abcd_models/{stem}.ckpt")
 
         if not hasattr(self, '_models'):
             self._models = {}
@@ -409,22 +443,39 @@ class AnalysisProcessor(processor.ProcessorABC):
     # Main function: run on a given chunk
     def process(self, events):
 
+        # Pre requirement: all events must have at least 2 jets
+        #events = events[pass_njet_any_variation(events, njet_min=2)] # NOTE use this once we have JEC variations in place
+        events = events[ak.num(events.Jet[events.Jet.isGood == 1]) >= 2] # NOTE For now just directly apply cut approprate to nominal
+        if len(events) == 0: return self.accumulator
+
+        # DY stitching: drop from the inclusive DY the phase space covered by the binned samples
+        # Per-event flags, so this is correct even if a chunk mixes samples
+        # The LHE branches only exist in the DY skims, so they are only read if the chunk has inclusive DY events
+        shortname = events.shortname
+        isInclDY_r3 = (shortname == "DYto2E-2Jets_Bin-MLL-50_TuneCP5_13p6TeV") | (shortname == "DYto2Mu-2Jets_Bin-MLL-50_TuneCP5_13p6TeV") | (shortname == "DYto2Tau-2Jets_Bin-MLL-50_TuneCP5_13p6TeV")
+        isInclDY_r2 = (shortname == "DYJetsToLL_M-50_TuneCP5_13TeV")
+        dropForStitch = ak.zeros_like(isInclDY_r3)
+        if ak.any(isInclDY_r3): dropForStitch = dropForStitch | (isInclDY_r3 & (events.LHE.NpNLO >= 1) & (events.LHE.Vpt >= 40)) # Run 3: 1J/2J x PTLL>40 bins
+        if ak.any(isInclDY_r2): dropForStitch = dropForStitch | (isInclDY_r2 & (events.LHE.HT >= 70)) # Run 2: HT>70 bins
+        events = events[~dropForStitch]
+        if len(events) == 0: return self.accumulator
+
+        # Initialize meta data and identify the kind of of chunk
+        # Note this check assumes all events in this chunk are of the same kind, should be true
         histAxisName = events.shortname
         year         = events.year
-        xsec         = events.xsec
+        isSig  = events.kind[0]=="sig"
+        isData = events.kind[0]=="data"
 
         # Initialize objects
         ele     = events.electron
         mu      = events.muon
-        jets    = events.jet
+        jets    = events.Jet[events.Jet.isGood == 1] # Do not use events.jet directly, as these do not have the JEC variations
         met     = events.met
         fatjets = events.fatjet
         vbsjets = events.vbs
 
-        # Identify the kind of of chunk that this is (note this check assumes all events in this chunk are of the same kind, should be true)
-        isSig  = events.kind[0]=="sig"
-        isData = events.kind[0]=="data"
-
+        # Augment fatjet objects
         # Put the relevant tagging scores in fatjets object (this should be in RDF in the future)
         fatjets["gptHvsQCD"] = fatjets.globalParT3_Xbb / (fatjets.globalParT3_Xbb + fatjets.globalParT3_QCD)
         fatjets["gptWvsQCD"] = (fatjets.globalParT3_Xqq/3 + fatjets.globalParT3_Xcs) / (fatjets.globalParT3_Xqq/3 + fatjets.globalParT3_Xcs + fatjets.globalParT3_QCD)
@@ -449,7 +500,7 @@ class AnalysisProcessor(processor.ProcessorABC):
         vbs1 = ak.flatten(jets[ak.local_index(jets)==vbsjets.jet1_idx])
         vbs2 = ak.flatten(jets[ak.local_index(jets)==vbsjets.jet2_idx])
 
-        # "4-vector" for met
+        # Construct "4-vector" for met
         met4 = ak.zip(
             {
                 "pt": met.pt,
@@ -474,9 +525,10 @@ class AnalysisProcessor(processor.ProcessorABC):
         # RDF writes out loosest selection (veto for e, loose for m), which is what we veto on
         n_lep_veto = ak.num(ele) + ak.num(mu)
 
-        # We will use loose e and medium m for analysis, be sure to convert the 0 and 1 in the array to T and F before using as a mask
+        # We will use loose e and tight m (medium ID + tight PF iso) for analysis
+        # Be sure to convert the 0 and 1 in the array to T and F before using as a mask
         ele = ele[ak.values_astype(ele.isLoose,bool)]
-        mu  = mu[ak.values_astype(mu.isMedium,bool)]
+        mu  = mu[ak.values_astype(mu.isTight,bool)]
 
         # Get tight leptons for VVH selection, using mask from RDF
         l_vvh_t = ak.with_name(ak.concatenate([ele,mu],axis=1),'PtEtaPhiMCandidate')
@@ -507,7 +559,14 @@ class AnalysisProcessor(processor.ProcessorABC):
         # Weights object
         # Note: add() will generally modify up/down weights, so if these are needed for any reason after this point, we should instead pass copies to add()
         weights_obj_base = coffea.analysis_tools.Weights(len(events),storeIndividual=True)
-        weights_obj_base.add("norm",events.baseweight)
+        #weights_obj_base.add("norm",events.baseweight) # No SFs
+        weights_obj_base.add("norm",events.weight) # All SFs
+
+        # SFs and systematics
+        #if not isData:
+        #    weighttest = events.weighttest
+        #    weights_obj_base.add('lepSf', weighttest.lepSF1[:,0], weighttest.lepSF1[:,1], weighttest.lepSF1[:,2])
+
 
 
         #################### Jets ####################
@@ -557,15 +616,19 @@ class AnalysisProcessor(processor.ProcessorABC):
 
         mjjjany  = ak.where(njets>=3, (j0+j1+j2).mass, -1)
         mjjjcnt  = ak.where(njets>=3, (j0cent+j1cent+j2cent).mass, -1)
-        #mljjjany  = ak.where(njets>=3, (l0+j0+j1+j2).mass, -1)
-        mljjjany  = ak.where(njets>=3, (l0v + j0+j1+j2).mass, -1)
+        mljjjany  = ak.where(njets>=3, (l0+j0+j1+j2).mass, -1)
+        #mljjjany  = ak.where(njets>=3, (l0v + j0+j1+j2).mass, -1)
 
 
         ### Bjets ###
 
-        isBtagJetsLoose  = goodJets.isLooseBTag
-        isBtagJetsMedium = goodJets.isMediumBTag
-        isBtagJetsTight  = goodJets.isTightBTag
+        # 2016 b-tag SFs only cover |eta|<2.4 (RDF bTagMaxAbsEta), so jets beyond that cannot be b jets in 2016
+        # Per-event flag, so this is correct even if a chunk mixes years
+        is2016 = (year == "2016preVFP") | (year == "2016postVFP")
+        isBtagEta = (abs(goodJets.eta) < 2.4) | ~is2016
+        isBtagJetsLoose  = goodJets.isLooseBTag & isBtagEta
+        isBtagJetsMedium = goodJets.isMediumBTag & isBtagEta
+        isBtagJetsTight  = goodJets.isTightBTag & isBtagEta
         isNotBtagJetsLoose = np.invert(isBtagJetsLoose)
 
         bjetsl = goodJets[isBtagJetsLoose]
@@ -620,16 +683,20 @@ class AnalysisProcessor(processor.ProcessorABC):
         scalarptsum_lepmetcentjets = scalarptsum_lep + met.pt + scalarptsum_jetCent
         scalarptsum_lepmetfwdjets = scalarptsum_lep + met.pt + scalarptsum_jetFwd
         scalarptsum_lepmetvbsFJ0 = scalarptsum_lep + met.pt + vbs1.pt + vbs2.pt + fj0.pt
-        vectorsum_lepmetvbsFJ0_pt = (l0v + l1v + vbs1 + vbs2 + met4 + fj0).pt
+        #vectorsum_lepmetvbsFJ0_pt = (l0v + l1v + vbs1 + vbs2 + met4 + fj0).pt
+        vectorsum_lepmetvbsFJ0_pt = (l0 + l1 + vbs1 + vbs2 + met4 + fj0).pt
 
         # lb pairs (i.e. always one lep, one bjet)
-        lb_pairs = ak.cartesian({"l":to_vec(l_vvh_t),"j": bjetsm})
+        #lb_pairs = ak.cartesian({"l":to_vec(l_vvh_t),"j": bjetsm})
+        lb_pairs = ak.cartesian({"l":l_vvh_t,"j": bjetsm})
         mlb_min = ak.min((lb_pairs["l"] + lb_pairs["j"]).mass,axis=-1)
         mlb_max = ak.max((lb_pairs["l"] + lb_pairs["j"]).mass,axis=-1)
 
         # lj pairs (i.e. always one lep, one jet)
-        lj_pairs     = ak.cartesian({"l":to_vec(l_vvh_t),"j": jets})
-        ljnvbs_pairs = ak.cartesian({"l":to_vec(l_vvh_t),"j": nvbsjets})
+        #lj_pairs     = ak.cartesian({"l":to_vec(l_vvh_t),"j": jets})
+        #ljnvbs_pairs = ak.cartesian({"l":to_vec(l_vvh_t),"j": nvbsjets})
+        lj_pairs     = ak.cartesian({"l":l_vvh_t,"j": jets})
+        ljnvbs_pairs = ak.cartesian({"l":l_vvh_t,"j": nvbsjets})
         dr_lj_min     = ak.min(lj_pairs["l"].delta_r(lj_pairs["j"]),axis=-1)
         dr_lj_max     = ak.max(lj_pairs["l"].delta_r(lj_pairs["j"]),axis=-1)
         mass_lj_min   = ak.min((lj_pairs["l"]+lj_pairs["j"]).mass,axis=-1)
@@ -638,7 +705,8 @@ class AnalysisProcessor(processor.ProcessorABC):
         dr_ljnvbs_max = ak.max(ljnvbs_pairs["l"].delta_r(ljnvbs_pairs["j"]),axis=-1)
 
         # FJj pairs (i.e. always one FJ, one jet)
-        FJj_pairs     = ak.cartesian({"fj":fatjets,"j": jets})
+        #FJj_pairs     = ak.cartesian({"fj":fatjets,"j": jets})
+        FJj_pairs     = ak.cartesian({"fj":fatjets,"j": to_vec(jets)})
         mass_jFJ_min   = ak.min((FJj_pairs["fj"]+FJj_pairs["j"]).mass,axis=-1)
         mass_jFJ_max   = ak.max((FJj_pairs["fj"]+FJj_pairs["j"]).mass,axis=-1)
 
@@ -650,28 +718,50 @@ class AnalysisProcessor(processor.ProcessorABC):
         mass_b0b1 = ak.where(nbtagsl>1,mass_b0b1_tmp,-1)
 
         # Variables related to leading b jet score of b jets
-        bjets_bscoreordered = bjetsl[ak.argsort(bjetsl.btagDeepFlavB,axis=-1,ascending=False)]
+        bjets_bscoreordered = bjetsl[ak.argsort(bjetsl.btagUParTAK4B,axis=-1,ascending=False)]
         bjets_bscoreordered_padded = ak.pad_none(bjets_bscoreordered, 2)
         bbscore0 = bjets_bscoreordered_padded[:,0]
         bbscore1 = bjets_bscoreordered_padded[:,1]
         mass_bbscore0bbscore1 = ak.fill_none((bbscore0+bbscore1).mass,0)
-        bbscore0_bscore = ak.fill_none(bbscore0.btagDeepFlavB,0)
-        bbscore1_bscore = ak.fill_none(bbscore1.btagDeepFlavB,0)
+        bbscore0_bscore = ak.fill_none(bbscore0.btagUParTAK4B,0)
+        bbscore1_bscore = ak.fill_none(bbscore1.btagUParTAK4B,0)
 
         # Variables related to leading b jet score of med b jets
-        bjetsm_bscoreordered = bjetsm[ak.argsort(bjetsm.btagDeepFlavB,axis=-1,ascending=False)]
+        bjetsm_bscoreordered = bjetsm[ak.argsort(bjetsm.btagUParTAK4B,axis=-1,ascending=False)]
         bjetsm_bscoreordered_padded = ak.pad_none(bjetsm_bscoreordered, 2)
         bmbscore0 = bjetsm_bscoreordered_padded[:,0]
         bmbscore1 = bjetsm_bscoreordered_padded[:,1]
         mass_bmbscore0bmbscore1 = ak.fill_none((bmbscore0+bmbscore1).mass,0)
 
         # Variables related to leading b jet score of jets
-        jets_bscoreordered = goodJets_ptordered_padded[ak.argsort(goodJets_ptordered_padded.btagDeepFlavB,axis=-1,ascending=False)]
+        jets_bscoreordered = goodJets_ptordered_padded[ak.argsort(goodJets_ptordered_padded.btagUParTAK4B,axis=-1,ascending=False)]
         jbscore0 = jets_bscoreordered[:,0]
         jbscore1 = jets_bscoreordered[:,1]
         mass_jbscore0jbscore1 = ak.fill_none((jbscore0+jbscore1).mass,0)
-        jbscore0_bscore = ak.fill_none(jbscore0.btagDeepFlavB,0)
-        jbscore1_bscore = ak.fill_none(jbscore1.btagDeepFlavB,0)
+        jbscore0_bscore = ak.fill_none(jbscore0.btagUParTAK4B,0)
+        jbscore1_bscore = ak.fill_none(jbscore1.btagUParTAK4B,0)
+
+        #Variables related to lepton closest to the jet with the highest b-tag score (jbscore0)
+        dr_l_jbscore0 = l_vvh_t.delta_r(jbscore0)
+        idx_closest_l = ak.argmin(dr_l_jbscore0, axis=-1, keepdims=True)
+        closest_l_to_jbscore0 = ak.firsts(l_vvh_t[idx_closest_l])
+        mass_lep_jbscore0 = ak.fill_none((closest_l_to_jbscore0 + jbscore0).mass, -1)
+
+        # Variable related to ttbar system (2 jets with highest b-score + 2 leptons)
+        bbll_4vec = ll_pairs.l0 + ll_pairs.l1 + jbscore0 + jbscore1
+        diff_from_ttbar = abs(bbll_4vec.mass - 345.0)
+        best_tt_idx = ak.argmin(diff_from_ttbar, axis=-1, keepdims=True)
+        mass_bbll_ttbar_closest = ak.fill_none(ak.firsts(bbll_4vec[best_tt_idx].mass), -1)
+
+        #  Min DR and Min Mass between all lepton combinations
+        dr_pairs = ll_pairs.l0.delta_r(ll_pairs.l1)
+        mass_pairs = (to_vec(ll_pairs.l0) + to_vec(ll_pairs.l1)).mass
+        min_dr_leps = ak.fill_none(ak.min(dr_pairs, axis=-1), -1)
+        min_mll_leps = ak.fill_none(ak.min(mass_pairs, axis=-1), -1)
+
+        # Tri-lepton system mass
+        l3_system = to_vec(l0) + to_vec(l1) + to_vec(l2)
+        mass_3l = ak.fill_none(l3_system.mass, -1)
 
         # Mjj max from any jets
         jjCentFwd_pairs = ak.combinations( goodJets_ptordered_padded, 2, fields=["j0", "j1"] )
@@ -701,6 +791,7 @@ class AnalysisProcessor(processor.ProcessorABC):
         ll_idx_pairs = ak.argcombinations(l_vvh_t, 2, fields=["i0", "i1"])
         os_pairs_mask   = ak.fill_none((ll_pairs_tmp.i0.pdgId*ll_pairs_tmp.i1.pdgId < 0),False) # Maks for opposite-sign pairs
         sfos_pairs_mask = ak.fill_none((ll_pairs_tmp.i0.pdgId == -ll_pairs_tmp.i1.pdgId),False) # Mask for same-flavor-opposite-sign pairs
+        sf_pairs_mask   = ak.fill_none((abs(ll_pairs_tmp.i0.pdgId) == abs(ll_pairs_tmp.i1.pdgId)),False)
         ll_absdphi_pairs = abs(ll_pairs_tmp.i0.delta_phi(ll_pairs_tmp.i1))
         ll_mass_pairs = (ll_pairs_tmp.i0+ll_pairs_tmp.i1).mass            # The mll for each ll pair
         absdphi_min_afas = ak.min(ll_absdphi_pairs,axis=-1)
@@ -718,6 +809,12 @@ class AnalysisProcessor(processor.ProcessorABC):
         mll_z         = ak.fill_none(ak.flatten(ll_pairs_4vec[zpeak_idx].mass), 0)
         pt_z          = ak.fill_none(ak.flatten(ll_pairs_4vec[zpeak_idx].pt), 0)
 
+        # Z PEAK FOR ANY SF PAIR (IGNORES CHARGE):
+        ll_pairs_sf      = ll_pairs_tmp[sf_pairs_mask]
+        ll_pairs_sf_4vec = ll_pairs_sf.i0 + ll_pairs_sf.i1
+        zpeak_sf_idx     = ak.argmin(abs(ll_pairs_sf_4vec.mass - 91.1876), keepdims=True, axis=1)
+        mll_z_sf         = ak.fill_none(ak.flatten(ll_pairs_sf_4vec[zpeak_sf_idx].mass), 0)
+
         # For 3l, find the lepton that's not part of the Z pair
         sfos_mask = ak.any(sfos_pairs_mask, axis=1)
         z_idx0 = ak.flatten(ll_idx_sfos[zpeak_idx].i0, axis=1)
@@ -730,6 +827,7 @@ class AnalysisProcessor(processor.ProcessorABC):
 
         # NOTE Only defind for exactly 2 and 3 lep
         abs_pdgid_sum = ak.fill_none(ak.where(nleps==3,abs(l0.pdgId) + abs(l1.pdgId) + abs(l2.pdgId),abs(l0.pdgId) + abs(l1.pdgId)),0)
+        n_mu_sel = ak.fill_none(ak.sum(abs(l_vvh_t.pdgId)==13, axis=1), 0)
 
 
         # Put the variables we'll plot into a dictionary for easy access later
@@ -848,6 +946,11 @@ class AnalysisProcessor(processor.ProcessorABC):
             "jbscore0_bscore" : jbscore0_bscore,
             "jbscore1_bscore" : jbscore1_bscore,
             "mass_jbscore0jbscore1" : mass_jbscore0jbscore1,
+            "mass_lep_jbscore0"       : mass_lep_jbscore0,
+            "mass_bbll_ttbar_closest" : mass_bbll_ttbar_closest,
+            "min_dr_leps"    : min_dr_leps,
+            "min_mll_leps"   : min_mll_leps,
+            "mass_3l"        : mass_3l,
 
             "mjj_max_any" : mjj_max_any,
             "mjj_max_cent" : mjj_max_cent,
@@ -889,6 +992,7 @@ class AnalysisProcessor(processor.ProcessorABC):
 
             "mll_min_afos" : mll_min_afos,
             "mll_z" : mll_z,
+            "mll_z_sf" : mll_z_sf,
             "pt_z"  : pt_z,
             "mt_wlep":mt_wlep,
             "dr_wlepmet":dr_wlepmet,
@@ -912,12 +1016,19 @@ class AnalysisProcessor(processor.ProcessorABC):
         # For ABCDnet evaluations
         # This must come after dense_variables_dict since pass all vars from dense_variables_dict to evaluation since any/all might be needed (depending on which model we're using)
         # Once we finish evaluating, add the score to the dense_variables_dict too
-        dnn_score_2lH = self._run_abcd_inference(events, dense_variables_dict,"2lH")
-        dnn_score_2lV = self._run_abcd_inference(events, dense_variables_dict,"2lV")
-        dnn_score_3lChsum1 = self._run_abcd_inference(events, dense_variables_dict,"3lChsum1")
+        # Models are picked once per chunk, so a chunk mixing eras cannot be scored correctly
+        is_run3 = ak.to_numpy(events.isRun3)
+        if len(is_run3) and is_run3.any() and not is_run3.all():
+            raise Exception("Chunk mixes Run 2 and Run 3 events; the per-run models cannot be chosen")
+        run_tag = "r3" if (len(is_run3) and is_run3.all()) else "r2"
+        dnn_score_2lH = self._run_abcd_inference(events, dense_variables_dict,f"2lH_{run_tag}")
+        #dnn_score_2lV = self._run_abcd_inference(events, dense_variables_dict,f"2lV_{run_tag}")
+        dnn_score_3lChsum1 = self._run_abcd_inference(events, dense_variables_dict,f"3lChsum1_{run_tag}")
+        dnn_score_3lChsum3 = self._run_abcd_inference(events, dense_variables_dict,f"3lChsum3_{run_tag}")
         dense_variables_dict["dnn_score_2lH"] = dnn_score_2lH
-        dense_variables_dict["dnn_score_2lV"] = dnn_score_2lV
+        #dense_variables_dict["dnn_score_2lV"] = dnn_score_2lV
         dense_variables_dict["dnn_score_3lChsum1"] = dnn_score_3lChsum1
+        dense_variables_dict["dnn_score_3lChsum3"] = dnn_score_3lChsum3
 
 
         ### Lepton truth variables ###
@@ -985,8 +1096,10 @@ class AnalysisProcessor(processor.ProcessorABC):
         is_HFJ       = (fj0_mparticlenet >  110.) & (fj0_mparticlenet <= 150.)
         is_HFJTagHbb = (fj0_pNetHbbvsQCD > 0.95)
 
-        A_2lH, B_2lH, C_2lH, D_2lH = get_abcd_region_masks(x_var=dnn_score_2lH, y_var=vbsjets.mjj, x_cut=0.54, y_cut=1300.0)
-        A_3lChsum1, B_3lChsum1, C_3lChsum1, D_3lChsum1 = get_abcd_region_masks(x_var=dnn_score_3lChsum1, y_var=vbsjets.score, x_cut=0.71, y_cut=0.61)
+        # Working points differ per run; the chunk is single-era by construction, so these are scalars
+        A_2lH, B_2lH, C_2lH, D_2lH = get_abcd_region_masks(x_var=dnn_score_2lH, y_var=vbsjets.mjj, x_cut=ABCD_WP["2lH"][run_tag]["x_cut"], y_cut=ABCD_WP["2lH"][run_tag]["y_cut"])
+        A_3lChsum1, B_3lChsum1, C_3lChsum1, D_3lChsum1 = get_abcd_region_masks(x_var=dnn_score_3lChsum1, y_var=vbsjets.score, x_cut=ABCD_WP["3lChsum1"][run_tag]["x_cut"], y_cut=ABCD_WP["3lChsum1"][run_tag]["y_cut"])
+        A_3lChsum3, B_3lChsum3, C_3lChsum3, D_3lChsum3 = get_abcd_region_masks(x_var=dnn_score_3lChsum3, y_var=vbsjets.score, x_cut=ABCD_WP["3lChsum3"][run_tag]["x_cut"], y_cut=ABCD_WP["3lChsum3"][run_tag]["y_cut"])
 
         selections.add("all_events", pass_through)
 
@@ -1022,6 +1135,11 @@ class AnalysisProcessor(processor.ProcessorABC):
         selections.add("3l",                              is_3l)
 
         selections.add("3l_chsum3",                       is_3l & (abs_ch_sum_3l==3))
+        selections.add("3l_chsum3_A",                     is_3l & (abs_ch_sum_3l==3) & A_3lChsum3)
+        selections.add("3l_chsum3_B",                     is_3l & (abs_ch_sum_3l==3) & B_3lChsum3)
+        selections.add("3l_chsum3_C",                     is_3l & (abs_ch_sum_3l==3) & C_3lChsum3)
+        selections.add("3l_chsum3_D",                     is_3l & (abs_ch_sum_3l==3) & D_3lChsum3)
+
         selections.add("3l_chsum3_mjj500",                is_3l & (abs_ch_sum_3l==3) & (vbsjets.mjj>500))
         selections.add("3l_chsum3_mjj500_nb0",            is_3l & (abs_ch_sum_3l==3) & (vbsjets.mjj>500) & (nbtagst==0))
 
@@ -1063,8 +1181,8 @@ class AnalysisProcessor(processor.ProcessorABC):
                 #"2lOSSF_nFJ1_massHi_Zp5Hp5VBSp5_D",
 
                 # DY and ttbar CRs
-                #"2lOSSF_nFJ1_onZ_0b",
-                #"2lOSSF_nFJ1_offZ_2b",
+                "2lOSSF_nFJ1_onZ_0b",
+                "2lOSSF_nFJ1_offZ_2b",
 
                 #### 3l ###
 
@@ -1075,9 +1193,14 @@ class AnalysisProcessor(processor.ProcessorABC):
                 "3l_chsum1",
                 "3l_chsum1_mjj500",
                 "3l_chsum1_mjj500_A",
-                "3l_chsum1_mjj500_B",
-                "3l_chsum1_mjj500_C",
-                "3l_chsum1_mjj500_D",
+                #"3l_chsum1_mjj500_B",
+                #"3l_chsum1_mjj500_C",
+                #"3l_chsum1_mjj500_D",
+
+                "3l_chsum3_A",
+                "3l_chsum3_B",
+                "3l_chsum3_C",
+                "3l_chsum3_D",
 
                 # WZ CR
                 #"3l_onZ_0b",
@@ -1164,11 +1287,13 @@ class AnalysisProcessor(processor.ProcessorABC):
         if fill_abcd_2d:
             # Specify the regions to use for 2d hists
             cat2lH = "2lOSSF_nFJ1_massHi_Zp5Hp5VBSp5"
-            cat2lV = "2lOSSF_nFJ1_massLo_Zp2"
+            #cat2lV = "2lOSSF_nFJ1_massLo_Zp2"
             cat3lChsum1 = "3l_chsum1_mjj500"
+            cat3lChsum3 = "3l_chsum3"
             all_cuts_mask_H = selections.all(cat2lH)
-            all_cuts_mask_V = selections.all(cat2lV)
+            #all_cuts_mask_V = selections.all(cat2lV)
             all_cuts_mask_3lChsum1 = selections.all(cat3lChsum1)
+            all_cuts_mask_3lChsum3 = selections.all(cat3lChsum3)
             self.accumulator["abcd2d_2lH"].fill(
                 vbs_mjj   = vbs_mjj_flow[all_cuts_mask_H],
                 dnn_score = dnn_score_2lH[all_cuts_mask_H],
@@ -1176,13 +1301,13 @@ class AnalysisProcessor(processor.ProcessorABC):
                 process   = histAxisName[all_cuts_mask_H],
                 category  = cat2lH,
             )
-            self.accumulator["abcd2d_2lV"].fill(
-                vbs_mjj   = vbs_mjj_flow[all_cuts_mask_V],
-                dnn_score = dnn_score_2lV[all_cuts_mask_V],
-                weight    = weights_obj_base.weight(None)[all_cuts_mask_V],
-                process   = histAxisName[all_cuts_mask_V],
-                category  = cat2lV,
-            )
+            #self.accumulator["abcd2d_2lV"].fill(
+            #    vbs_mjj   = vbs_mjj_flow[all_cuts_mask_V],
+            #    dnn_score = dnn_score_2lV[all_cuts_mask_V],
+            #    weight    = weights_obj_base.weight(None)[all_cuts_mask_V],
+            #    process   = histAxisName[all_cuts_mask_V],
+            #    category  = cat2lV,
+            #)
             self.accumulator["abcd2d_3lChsum1"].fill(
                 vbs_score = vbsjets.score[all_cuts_mask_3lChsum1],
                 dnn_score = dnn_score_3lChsum1[all_cuts_mask_3lChsum1],
@@ -1190,6 +1315,14 @@ class AnalysisProcessor(processor.ProcessorABC):
                 process   = histAxisName[all_cuts_mask_3lChsum1],
                 category  = cat3lChsum1,
             )
+            self.accumulator["abcd2d_3lChsum3"].fill(
+                vbs_score = vbsjets.score[all_cuts_mask_3lChsum3],
+                dnn_score = dnn_score_3lChsum3[all_cuts_mask_3lChsum3],
+                weight    = weights_obj_base.weight(None)[all_cuts_mask_3lChsum3],
+                process   = histAxisName[all_cuts_mask_3lChsum3],
+                category  = cat3lChsum3,
+            )
+
 
 
         ######### Fill 1d histos #########
@@ -1209,7 +1342,12 @@ class AnalysisProcessor(processor.ProcessorABC):
 
         # Set up the list of weight fluctuations to loop over
         # For now the syst do not depend on the category, so we can figure this out outside of the filling loop
-        wgt_var_lst = ["nominal"]
+        #wgt_var_lst = ["nominal"]
+        if not isData:
+            #wgt_var_lst = ["nominal", "lepSfUp", "lepSfDown"]
+            wgt_var_lst = ["nominal"]
+        else:
+            wgt_var_lst = ["nominal"]
 
         # Loop over the hists we want to fill
         for dense_axis_name, dense_axis_vals in dense_variables_dict.items():
@@ -1264,7 +1402,8 @@ class AnalysisProcessor(processor.ProcessorABC):
                         "category"      : sr_cat,
                         "systematic"    : wgt_fluct,
                         #"year"          : events.year[all_cuts_mask],
-                        "lepflav"       : abs_pdgid_sum[all_cuts_mask],
+                        #"lepflav"       : abs_pdgid_sum[all_cuts_mask],
+                        "lepflav"       : n_mu_sel[all_cuts_mask],
                     }
 
                     self.accumulator[dense_axis_name].fill(**axes_fill_info_dict)
