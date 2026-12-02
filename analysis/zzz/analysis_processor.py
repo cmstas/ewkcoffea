@@ -502,9 +502,7 @@ class AnalysisProcessor(processor.ProcessorABC):
         ### Bjets ###
 
         # Order by btag tier (and by pt if more than one within tier)
-        btag_tier = ak.where(goodJets.isTightBTag,  3,
-                    ak.where(goodJets.isMediumBTag, 2,
-                    ak.where(goodJets.isLooseBTag,  1, 0)))
+        btag_tier = ak.where(goodJets.isTightBTag,  3, ak.where(goodJets.isMediumBTag, 2, ak.where(goodJets.isLooseBTag,  1, 0)))
         goodJets_btagordered = goodJets[ ak.argsort(btag_tier, axis=-1, ascending=False, stable=True)]
 
         goodJets_btagordered_padded = ak.pad_none(goodJets_btagordered, 2)
