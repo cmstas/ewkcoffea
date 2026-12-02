@@ -13,6 +13,8 @@ from mt2 import mt2
 #import ewkcoffea.modules.objects_wwz as os_ec
 #import ewkcoffea.modules.selection_wwz as es_ec
 
+import five_lep_recovery_util as fiveLepRec
+
 from ewkcoffea.modules.abcd_model import ABCDLightningModule
 
 from ewkcoffea.modules.paths import ewkcoffea_path as ewkcoffea_path
@@ -673,7 +675,9 @@ class AnalysisProcessor(processor.ProcessorABC):
         # Prompt and hard when signal has lost a 6th lepton to acceptance; soft when it is
         # the nonprompt lepton that promotes ZZ->4l into the 5l category.
         has_lep_unpaired = (ak.num(leps_minus_z1z2, axis=1) == 1)
-        pt_lep_unpaired = ak.fill_none(ak.mask(ak.firsts(leps_minus_z1z2).pt, has_lep_unpaired), -1)
+        lep_unpaired = ak.mask(ak.firsts(leps_minus_z1z2), has_lep_unpaired)
+        pt_lep_unpaired = ak.fill_none(lep_unpaired.pt, -1)
+        rec = fiveLepRec.five_lep_categories(events, leps, lep_unpaired, has_lep_unpaired, MZ) # For Chris's 5l for 6l recovery
 
         # Higgs candidate for the 6l regions: the third pair plus whichever of Z1/Z2 is
         # not the associated Z. Both of those are on Z, so the choice is genuinely
@@ -971,7 +975,10 @@ class AnalysisProcessor(processor.ProcessorABC):
 
 
         # 5l
-        selections.add("4l_minmll_2z_0bt_5lx", is_4l_minmll & (n_sfosz>=2) & (nbtagst==0) & (nleps==5))
+        selections.add("4l_minmll_2z_0bt_5lx",        is_4l_minmll & (n_sfosz>=2) & (nbtagst==0) & (nleps==5))
+        selections.add("4l_minmll_2z_0bt_5lx_photon", is_4l_minmll & (n_sfosz>=2) & (nbtagst==0) & (nleps==5) & rec["cat_5l_photon"])
+        selections.add("4l_minmll_2z_0bt_5lx_trgobj", is_4l_minmll & (n_sfosz>=2) & (nbtagst==0) & (nleps==5) & rec["cat_5l_trigobj"])
+        selections.add("4l_minmll_2z_0bt_5lx_isotrk", is_4l_minmll & (n_sfosz>=2) & (nbtagst==0) & (nleps==5) & rec["cat_5l_track"])
 
         # 6l on-Z, off-Z, and other (not the best way to define other..)
         sr_6l_2z = is_4l_minmll & (n_sfosz>=2) & (nbtagst==0) & (nleps==6) & (n_sfosz==2) & (mass_h_cand<150)
@@ -1028,6 +1035,9 @@ class AnalysisProcessor(processor.ProcessorABC):
 
                 # 5l
                 "4l_minmll_2z_0bt_5lx",
+                "4l_minmll_2z_0bt_5lx_photon",
+                "4l_minmll_2z_0bt_5lx_trgobj",
+                "4l_minmll_2z_0bt_5lx_isotrk",
 
                 # 6l on-Z, off-Z, and other (not the best way to define other..)
                 "4l_minmll_2z_0bt_6l",

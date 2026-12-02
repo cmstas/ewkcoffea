@@ -40,7 +40,7 @@ CAT_DICT = {
     #"5lx"              : True,
     #"4lx"              : False,
     #"4l_minmll"        : False,
-    "4l_minmll_2z"     : False,
+    #"4l_minmll_2z"     : False,
     #"4l_minmll_2z_0bt" : False, # What 5l & 6l build from
     #"4l_minmll_2z_4lx" : False, # What the 4l builds from
 
@@ -55,10 +55,10 @@ CAT_DICT = {
     ##"4l_minmll_2z_4lx_0bm_met40_NNp5l"  : False,
     #"4l_minmll_2z_4lx_0bm_met40_NNp5"   : True,
     ##"4l_minmll_2z_4lx_0bm_met40_NNp95"  : True,
-    #"4l_minmll_2z_4lx_0bm_met40_NNbin1" : False,
-    #"4l_minmll_2z_4lx_0bm_met40_NNbin2" : True,
-    #"4l_minmll_2z_4lx_0bm_met40_NNbin3" : True,
-    #"4l_minmll_2z_4lx_0bm_met40_NNbin4" : True,
+    #"4l_minmll_2z_4lx_0bm_met40_NNbin1" : False, # SR
+    #"4l_minmll_2z_4lx_0bm_met40_NNbin2" : True,  # SR
+    #"4l_minmll_2z_4lx_0bm_met40_NNbin3" : True,  # SR
+    #"4l_minmll_2z_4lx_0bm_met40_NNbin4" : True,  # SR
 
     # ZZ+bb
     #"4l_minmll_2z_4lx_2j_2blm"        : True,
@@ -66,21 +66,24 @@ CAT_DICT = {
     ##"4l_minmll_2z_4lx_2j_2blm_offZ"   : True,
     #"4l_minmll_2z_4lx_2j_2blm_NNp5l"  : False,
     #"4l_minmll_2z_4lx_2j_2blm_NNp5"   : True,
-    #"4l_minmll_2z_4lx_2j_2blm_NNbin1" : True,
-    #"4l_minmll_2z_4lx_2j_2blm_NNbin2" : True,
-    #"4l_minmll_2z_4lx_2j_2blm_NNbin3" : True,
+    #"4l_minmll_2z_4lx_2j_2blm_NNbin1" : True, # SR
+    #"4l_minmll_2z_4lx_2j_2blm_NNbin2" : True, # SR
+    #"4l_minmll_2z_4lx_2j_2blm_NNbin3" : True, # SR
 
     # 5l
     #"4l_minmll_2z_0bt_5lx": True,
+    "4l_minmll_2z_0bt_5lx_photon": True, # SR
+    "4l_minmll_2z_0bt_5lx_trgobj": True, # SR
+    "4l_minmll_2z_0bt_5lx_isotrk": True, # SR
 
     # 6l on-Z, off-Z, and other
     #"4l_minmll_2z_0bt_6l"           : True,
-    #"4l_minmll_2z_0bt_6l_2z"        : True,
-    #"4l_minmll_2z_0bt_6l_2z_mh150l" : True,
+    #"4l_minmll_2z_0bt_6l_2z"        : True, # SR
+    #"4l_minmll_2z_0bt_6l_2z_mh150l" : True, # SR
     #"4l_minmll_2z_0bt_6l_3z"        : True,
     #"6l_other"                      : True,
     #"6l_other_mll"                  : True,
-    #"6l_other_mll_0bt"              : True,
+    #"6l_other_mll_0bt"              : True, # SR
 }
 
 CAT_LST = list(CAT_DICT.keys())
@@ -1035,7 +1038,7 @@ def main():
 
     # Print total raw events
     print(sum(histo_dict["njets_counts"][{"systematic":"nominal", "category":"all_events", "process":sum, "lepflav":sum}].values(flow=True)))
-    print(histo_dict["njets"])
+    #print(histo_dict["njets"])
     sample_names = list(histo_dict["njets"].axes["process"])
     #for x in sorted(sample_names):
     #    print(f"\"{x}\",")
