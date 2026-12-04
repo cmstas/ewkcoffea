@@ -11,7 +11,12 @@ import ewkcoffea.modules.plotting_tools as plt_tools
 import check_vvh_hists as cvh
 
 #HTML_PC = "/home/users/kmohrman/ref_scripts/html_stuff/index.php"
-HTML_PC = "/home/k.mohrman/ref_scirpts/html_stuff/index.php"
+#HTML_PC = "/home/k.mohrman/ref_scirpts/html_stuff/index.php"
+HTML_PC = "/blue/avery/aaponteutani/html_stuff/index.php"
+
+# Luminosity uncertainty of a card that sums all the eras of a run: one line per run, the luminosity-weighted
+# average of the per-era pieces (as in the vbsvvh-stat lumi.yaml): Run 2 0.73%, Run 3 2.63%. Signal only, the background is from data
+LUMI_UNC = {"r2" : ("lumi_13TeV", 1.0073), "r3" : ("lumi_13p6TeV", 1.0263)}
 
 
 def get_yield(h2d, score_slice, mjj_slice):
@@ -688,7 +693,96 @@ def plot_best_working_point(histo_sig, histo_abcdbkg_dict, histo_abcdbkg, histo_
     )
 
 
-def write_abcd_datacards(histo_sig, histo_abcdbkg, histo_otherbkg, histo_dat, results, constrain_var, abcd_label="", other_label="", output_dir="abcd_scan_plots", n_top=5, min_significance=0, guardrails={}):
+# Data-driven ABCD closure (HIG-24-003 method), measured in the data sidebands of a working point (t1 on the DNN score,
+# t2 on the constraining variable). Labels as in HIG-24-003, with s1 = DNN score, s2 = constraining variable:
+#   A = s1>t1 & s2>t2, B = s1>t1 & s2<t2, C = s1<t1 & s2>t2, D = s1<t1 & s2<t2
+# (in the rest of this script B and C are the other way around; B*C/D is the same)
+# Three scan schemes, each with a smaller A'/B'/C'/D' grid inside a sideband and its thresholds scanned (never region A):
+#   "D":   inside D, scan t1' < t1 and t2' < t2
+#   "B+D": inside s2 < t2 (full s1), t1' = t1, scan t2' < t2
+#   "C+D": inside s1 < t1 (full s2), t2' = t2, scan t1' < t1
+# Per step r = (N_A' - N_B' N_C' / N_D') / (N_B' N_C' / N_D'), skipped if N_B', N_C', N_D' or the predicted
+# N_A' = N_B' N_C' / N_D' is below CLOSURE_MIN_COUNT; per scheme the mean of r over the steps, only for a scheme
+# with at least CLOSURE_MIN_STEPS steps left; delta = max over these schemes of |r_mean|, used in the datacards as
+# lnN 1 + delta on the background in A. A working point with no such scheme has no closure, and does not enter the
+# top working points (the require_data_closure guardrail)
+CLOSURE_MIN_COUNT = 10
+CLOSURE_MIN_STEPS = 2
+
+# The A', B', C', D' counts of every step of the three schemes, on a 2d array a[x, y] (no flow), with the real
+# thresholds at the bin indices ix_t (s1 = x) and iy_t (s2 = y), and the scanned ones at every bin edge below them
+def closure_scan_steps(a, ix_t, iy_t):
+    nx, ny = a.shape
+
+    def n(x0, x1, y0, y1):
+        return float(a[x0:x1, y0:y1].sum())
+    return {
+        # Inside D: A' = t1'<s1<t1 & t2'<s2<t2, B' = t1'<s1<t1 & s2<t2', C' = s1<t1' & t2'<s2<t2, D' = s1<t1' & s2<t2'
+        "D"   : [(n(ixp, ix_t, iyp, iy_t), n(ixp, ix_t, 0, iyp), n(0, ixp, iyp, iy_t), n(0, ixp, 0, iyp))
+                 for ixp in range(1, ix_t) for iyp in range(1, iy_t)],
+        # Inside s2 < t2: A' = s1>t1 & t2'<s2<t2, B' = s1>t1 & s2<t2', C' = s1<t1 & t2'<s2<t2, D' = s1<t1 & s2<t2'
+        "B+D" : [(n(ix_t, nx, iyp, iy_t), n(ix_t, nx, 0, iyp), n(0, ix_t, iyp, iy_t), n(0, ix_t, 0, iyp))
+                 for iyp in range(1, iy_t)],
+        # Inside s1 < t1: A' = t1'<s1<t1 & s2>t2, B' = t1'<s1<t1 & s2<t2, C' = s1<t1' & s2>t2, D' = s1<t1' & s2<t2
+        "C+D" : [(n(ixp, ix_t, iy_t, ny), n(ixp, ix_t, 0, iy_t), n(0, ixp, iy_t, ny), n(0, ixp, 0, iy_t))
+                 for ixp in range(1, ix_t)],
+    }
+
+# Every scheme of a closure, for the datacard header: the used ones with their r_mean, the excluded ones with their number
+# of steps, e.g. "D r_mean -0.0146 in 86 steps, B+D excluded (1 step < 2), C+D r_mean -0.2607 in 39 steps"
+def closure_schemes_text(closure):
+    return ", ".join(f"{k} r_mean {v['r_mean']:+.4f} in {v['n_steps']} steps" if v["r_mean"] is not None
+                     else f"{k} excluded ({v['n_steps']} step{'' if v['n_steps'] == 1 else 's'} < {CLOSURE_MIN_STEPS})"
+                     for k, v in closure["per_scheme"].items())
+
+
+# The data-driven closure of a working point: {"delta", "scheme", "per_scheme": {scheme: {"r_mean", "n_steps", "n_skipped"}}}
+# (delta None if no scheme has min_steps steps passing the minimum counts)
+def data_driven_closure(dat_vals, ix_t, iy_t, min_count=CLOSURE_MIN_COUNT, min_steps=CLOSURE_MIN_STEPS):
+    per_scheme = {}
+    for scheme, steps in closure_scan_steps(dat_vals, ix_t, iy_t).items():
+        r_k, n_skipped = [], 0
+        for n_a, n_b, n_c, n_d in steps:
+            n_hat = n_b * n_c / n_d if n_d > 0 else 0.0
+            if min(n_b, n_c, n_d, n_hat) < max(min_count, 1e-12):
+                n_skipped += 1
+                continue
+            r_k.append((n_a - n_hat) / n_hat)
+        per_scheme[scheme] = {"r_mean": float(np.mean(r_k)) if len(r_k) >= max(min_steps, 1) else None, "n_steps": len(r_k), "n_skipped": n_skipped}
+    done = {k: v for k, v in per_scheme.items() if v["r_mean"] is not None}
+    scheme = max(done, key=lambda k: abs(done[k]["r_mean"])) if done else None
+    return {"delta": abs(done[scheme]["r_mean"]) if scheme else None, "scheme": scheme, "per_scheme": per_scheme}
+
+
+# Bin index of a cut on an axis of a 2d plane: the index of the bin edge at the cut (the cut must be a bin edge),
+# so that bins [0, index) are below the cut. The one way the cuts are turned into bins: for the scan grid (once, in
+# do_abcd_scan) and in export_vbsvvh_stat.py
+def cut_index(edges, cut):
+    idx = int(np.argmin(np.abs(edges - cut)))
+    if not np.isclose(edges[idx], cut): raise Exception(f"Cut {cut} is not a bin edge")
+    return idx
+
+
+# The data-driven closure of the working point x > x_cut, y > y_cut on a 2d data plane (no flow) with these edges
+def closure_at_cuts(dat_vals, x_edges, y_edges, x_cut, y_cut):
+    return data_driven_closure(dat_vals, cut_index(x_edges, x_cut), cut_index(y_edges, y_cut))
+
+
+# The data-driven closure of a scan point (flat index in the scan grid, its bins from results["score_bins"/"constrain_bins"]),
+# computed once and kept in results["closures"]
+# for the guardrail and the datacards (no closure if the scan has no data)
+def scan_point_closure(results, flat_idx):
+    if flat_idx not in results["closures"]:
+        if results["data_vals"] is None:
+            results["closures"][flat_idx] = {"delta": None, "scheme": None, "per_scheme": {}}
+        else:
+            i, j = np.unravel_index(flat_idx, results["significance"].shape)
+            results["closures"][flat_idx] = data_driven_closure(results["data_vals"], results["score_bins"][i], results["constrain_bins"][j])
+    return results["closures"][flat_idx]
+
+
+#   - run: "r2" or "r3", for the luminosity lines; card_tag: name of the channel in the nuisance names (e.g. 3lChsum3_Run2)
+def write_abcd_datacards(histo_sig, histo_abcdbkg, histo_otherbkg, histo_dat, results, constrain_var, abcd_label="", other_label="", output_dir="abcd_scan_plots", n_top=5, min_significance=0, guardrails={}, run="r2", card_tag="VVH"):
     os.makedirs(output_dir, exist_ok=True)
     top_indices = get_top_scan_indices(results, n_top=n_top, **guardrails)
     sig_h     = histo_sig[{"process_grp": sum}]
@@ -703,8 +797,7 @@ def write_abcd_datacards(histo_sig, histo_abcdbkg, histo_otherbkg, histo_dat, re
         score_cut = results["score_cuts"][i]
         mjj_cut   = results["mjj_cuts"][j]
         sig_val   = results["significance"][i, j]
-        si = int(np.searchsorted(score_edges, score_cut))
-        mj = int(np.searchsorted(mjj_edges,   mjj_cut))
+        si, mj = results["score_bins"][i], results["constrain_bins"][j]
         A_sig        = get_yield(sig_h,   slice(si, None), slice(mj, None))
         A_abcd       = get_yield(abcd_h,  slice(si, None), slice(mj, None))
         B_abcd       = get_yield(abcd_h,  slice(None, si), slice(mj, None))
@@ -738,12 +831,40 @@ def write_abcd_datacards(histo_sig, histo_abcdbkg, histo_otherbkg, histo_dat, re
             B_obs = B_abcd + get_yield(other_h, slice(None, si), slice(mj, None))
             C_obs = C_abcd + get_yield(other_h, slice(si, None), slice(None, mj))
             D_obs = D_abcd + get_yield(other_h, slice(None, si), slice(None, mj))
+        # Nuisances (all signal-only, except the ABCD closure on the region-A background). These cards are for choosing
+        # the working point: no signal systematics (the 2d planes are nominal only); the cards with the systematics are
+        # made by export_vbsvvh_stat.py from the processor's per-region 1d histos
+        reg_slices = {"A": (slice(si, None), slice(mj, None)), "B": (slice(None, si), slice(mj, None)),
+                      "C": (slice(si, None), slice(None, mj)), "D": (slice(None, si), slice(None, mj))}
+        nuis_lines = []
+        # Signal MC statistics, one per region
+        for reg in "ABCD":
+            sub = sig_h[reg_slices[reg]].sum(flow=False)
+            if sub.value > 0:
+                nuis_lines.append((f"mcstat_sig_{card_tag}_{reg}", [f"{1 + np.sqrt(sub.variance)/sub.value:.5g}" if (r == reg and c == 0) else "-" for r in "ABCD" for c in (0, 1)]))
+        # Luminosity (signal only, the background is from data)
+        lumi_name, lumi_kappa = LUMI_UNC[run]
+        nuis_lines.append((lumi_name, [f"{lumi_kappa:.5g}" if c == 0 else "-" for r in "ABCD" for c in (0, 1)]))
+        # ABCD non-closure on the region-A background: the data-driven closure only (no line if there is none)
+        closure = scan_point_closure(results, flat_idx)   # computed once by the guardrail, reused here
+        if closure["delta"] is not None:
+            nuis_lines.append((f"CMS_VBSVVH_{card_tag}_abcd_syst", ["-", f"{1 + closure['delta']:.5g}"] + ["-"]*6))
+
         fpath = os.path.join(output_dir, f"{fname_base}.txt")
         with open(fpath, "w") as f:
             f.write(f"# Counting experiment datacard: rank={rank}, score>{score_cut:.4f}, constrainvar>{mjj_cut:.4f}\n")
             f.write(f"# S/sqrt(B)={sig_val:.4f}, with B = {'data B*C/D estimate' if has_data_est else 'MC estimate'}\n")
             f.write(f"# ABCD bkgs: {abcd_label}\n")
-            f.write(f"# Other bkgs: {other_label}\n\n")
+            f.write(f"# Other bkgs: {other_label}\n")
+            f.write( "# Nuisances: signal MC statistics, luminosity and the ABCD closure (no signal systematics, see export_vbsvvh_stat.py)\n")
+            f.write(f"#   luminosity: {LUMI_UNC[run][0]} {LUMI_UNC[run][1]} (total for {run})\n")
+            if closure["delta"] is not None:
+                f.write(f"#   ABCD closure on the region-A background: data-driven (HIG-24-003), 1 + delta = {1 + closure['delta']:.5g}, scheme {closure['scheme']} ("
+                        + closure_schemes_text(closure) + ")\n")
+            else:
+                f.write(f"#   ABCD closure on the region-A background: none (no data, or no scheme with {CLOSURE_MIN_STEPS} steps with enough data), not written"
+                        + (f" ({closure_schemes_text(closure)})" if closure["per_scheme"] else "") + "\n")
+            f.write( "\n")
             f.write( "# Data:\n")
             if has_data_est:
                 f.write(f"#   Data in B, C, D: {results['B_data_yield'][i, j]:.0f}, {results['C_data_yield'][i, j]:.0f}, {results['D_data_yield'][i, j]:.0f}\n")
@@ -788,6 +909,9 @@ def write_abcd_datacards(histo_sig, histo_abcdbkg, histo_otherbkg, histo_dat, re
             f.write(f"{'process':<12}" + f" {0:>10} {1:>10}" * 4 + "\n")
             f.write(f"{'rate':<12}" + "".join(f" {s:>10.4f} {1:>10}" for s in [A_sig, B_sig, C_sig, D_sig]) + "\n")
             f.write( "-" * 60 + "\n")
+            for name, cells in nuis_lines:
+                f.write(f"{name:<48} lnN" + "".join(f" {c:>18}" for c in cells) + "\n")
+            if nuis_lines: f.write( "-" * 60 + "\n")
             for name, reg, val in [("nB", "B", B_obs), ("nC", "C", C_obs), ("nD", "D", D_obs)]:
                 f.write(f"{name} rateParam {reg} bkg {val:.4f} [0,{max(10*val, 10):.1f}]\n")
             f.write( "nA rateParam A bkg (@0*@1/@2) nB,nC,nD\n")
@@ -1005,7 +1129,8 @@ def plot_abcd_2d_snapshots(histo_sig, histo_abcdbkg_dict, histo_abcdbkg, histo_o
             plt.close()
             print(f"Saved scan block {i}")
 
-def get_top_scan_indices(results, n_top=1, min_significance=0.0, max_closure_sd=np.inf, min_S=0.0, max_B_total=np.inf, min_bcd_yield=0.0, min_bcd_data_yield=0.0):
+# require_data_closure: only working points with a data-driven closure (data_driven_closure, needs data in the scan)
+def get_top_scan_indices(results, n_top=1, min_significance=0.0, max_closure_sd=np.inf, min_S=0.0, max_B_total=np.inf, min_bcd_yield=0.0, min_bcd_data_yield=0.0, require_data_closure=False):
     sig_flat             = results["significance"].flatten()
     S_flat               = results["S"].flatten()
     B_total_flat         = results["B_total"].flatten()
@@ -1040,7 +1165,19 @@ def get_top_scan_indices(results, n_top=1, min_significance=0.0, max_closure_sd=
     )
 
     valid_indices = np.where(valid_mask)[0]
-    top_indices = valid_indices[np.argsort(sig_flat[valid_indices])[::-1]][:n_top]
+    ranked = valid_indices[np.argsort(sig_flat[valid_indices])[::-1]]
+    if require_data_closure and results["data_vals"] is not None:
+        # In order of significance, until n_top have a closure
+        top_indices = []
+        for flat_idx in ranked:
+            if scan_point_closure(results, flat_idx)["delta"] is not None: top_indices.append(flat_idx)
+            if len(top_indices) == n_top: break
+        top_indices = np.array(top_indices, dtype=int)
+        print(f"  {len(valid_indices)} scan points pass guard rails, {len(top_indices)} of the best ones with a data-driven closure")
+        return top_indices
+    elif require_data_closure:
+        print("  WARNING: no data, the require_data_closure guardrail is not applied")
+    top_indices = ranked[:n_top]
     print(f"  {len(valid_indices)} scan points pass guard rails, returning top {len(top_indices)}")
     return top_indices
 
@@ -1254,6 +1391,11 @@ def do_abcd_scan(histo_sig, histo_abcdbkg, histo_otherbkg, constrain_axis_name, 
         "B_data_yield"     : B_data_yield,
         "C_data_yield"     : C_data_yield,
         "D_data_yield"     : D_data_yield,
+        "data_vals"        : dat_h.values(flow=False) if dat_h is not None else None,
+        # Bin index of each scanned cut (bins [0, index) are below it), computed once here for the whole scan grid
+        "score_bins"       : [cut_index(score_edges, c) for c in score_edges[score_cut_bins]],
+        "constrain_bins"   : [cut_index(mjj_edges, c) for c in mjj_edges[mjj_cut_bins]],   # the constraining variable (VBS score in 3l, m_jj in 2l)
+        "closures"         : {},   # data-driven closure per scan point, filled by scan_point_closure
     }
 
 
@@ -1420,9 +1562,16 @@ def main():
         "max_B_total"      : 1e99,
         "min_bcd_yield"    : 10.0, # On MC
         "min_bcd_data_yield" : 10.0, # On data
+        "require_data_closure" : True, # Data-driven closure with at least CLOSURE_MIN_STEPS steps in one scheme
     }
 
     #########################################################
+
+    # Run (for the luminosity lines) and channel name in the nuisance names
+    run = "r2" if grp_dict is cvh.GRP_DICT_FULL_R2 else "r3"
+    if run == "r2" and abcd_hist_name.startswith("abcd2d_3l"):
+        grp_dict = {k: v for k, v in grp_dict.items() if k != "QCD"} # We don't have QCD in Run 2 3l skims (as check_vvh_hists)
+    card_tag = abcd_hist_name.removeprefix("abcd2d_") + ("_Run2" if run == "r2" else "_Run3")
 
     # Get the input histo
     histo_dict = pickle.load(gzip.open(args.pkl_file_path))
@@ -1517,7 +1666,7 @@ def main():
 
     # Write datacards
     print("\nWriting datacards for top points...")
-    write_abcd_datacards(histo_sig, histo_abcdbkg, histo_otherbkg, histo_dat, results, constrain_var, abcd_label=abcd_label, other_label=" + ".join(sorted(other_bkg_names)), output_dir=out_dir_dc, n_top=200, guardrails=guardrails)
+    write_abcd_datacards(histo_sig, histo_abcdbkg, histo_otherbkg, histo_dat, results, constrain_var, abcd_label=abcd_label, other_label=" + ".join(sorted(other_bkg_names)), output_dir=out_dir_dc, n_top=200, guardrails=guardrails, run=run, card_tag=card_tag)
 
 
     ####################### Plot ABCD regions for a specific working point #######################
@@ -1542,4 +1691,7 @@ def main():
             histo_abcdbkg=histo_abcdbkg,
             histo_otherbkg=histo_otherbkg,
         )
-main()
+
+
+if __name__ == "__main__":
+    main()
