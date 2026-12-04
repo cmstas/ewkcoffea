@@ -708,9 +708,6 @@ def plot_best_working_point(histo_sig, histo_abcdbkg_dict, histo_abcdbkg, histo_
 # top working points (the require_data_closure guardrail)
 CLOSURE_MIN_COUNT = 10
 CLOSURE_MIN_STEPS = 2
-# Number of the best working points written to top_working_points.txt (the inputs of export_vbsvvh_stat.py --wp-file);
-# the datacards are still written for all the top working points
-N_TOP_EXPORT = 5
 
 # The A', B', C', D' counts of every step of the three schemes, on a 2d array a[x, y] (no flow), with the real
 # thresholds at the bin indices ix_t (s1 = x) and iy_t (s2 = y), and the scanned ones at every bin edge below them
@@ -730,6 +727,14 @@ def closure_scan_steps(a, ix_t, iy_t):
         "C+D" : [(n(ixp, ix_t, iy_t, ny), n(ixp, ix_t, 0, iy_t), n(0, ixp, iy_t, ny), n(0, ixp, 0, iy_t))
                  for ixp in range(1, ix_t)],
     }
+
+# Every scheme of a closure, for the datacard header: the used ones with their r_mean, the excluded ones with their number
+# of steps, e.g. "D r_mean -0.0146 in 86 steps, B+D excluded (1 step < 2), C+D r_mean -0.2607 in 39 steps"
+def closure_schemes_text(closure):
+    return ", ".join(f"{k} r_mean {v['r_mean']:+.4f} in {v['n_steps']} steps" if v["r_mean"] is not None
+                     else f"{k} excluded ({v['n_steps']} step{'' if v['n_steps'] == 1 else 's'} < {CLOSURE_MIN_STEPS})"
+                     for k, v in closure["per_scheme"].items())
+
 
 # The data-driven closure of a working point: {"delta", "scheme", "per_scheme": {scheme: {"r_mean", "n_steps", "n_skipped"}}}
 # (delta None if no scheme has min_steps steps passing the minimum counts)
@@ -765,7 +770,7 @@ def closure_at_cuts(dat_vals, x_edges, y_edges, x_cut, y_cut):
 
 # The data-driven closure of a scan point (flat index in the scan grid, its bins from results["score_bins"/"constrain_bins"]),
 # computed once and kept in results["closures"]
-# for the guardrail, the datacards and top_working_points.txt (no closure if the scan has no data)
+# for the guardrail and the datacards (no closure if the scan has no data)
 def scan_point_closure(results, flat_idx):
     if flat_idx not in results["closures"]:
         if results["data_vals"] is None:
@@ -787,18 +792,6 @@ def write_abcd_datacards(histo_sig, histo_abcdbkg, histo_otherbkg, histo_dat, re
     mjj_edges    = sig_h.axes[constrain_var].edges
     abcdbkg_vals = abcd_h.values(flow=False)
     allbkg_vals  = abcdbkg_vals + other_h.values(flow=False)
-    # The data-driven closure of each top working point (from the scan, computed once), and the list of the best
-    # N_TOP_EXPORT working points with it
-    closures = {}
-    with open(os.path.join(output_dir, "top_working_points.txt"), "w") as f:
-        f.write(f"# rank  dnn_score_cut  {constrain_var}_cut  significance  closure_delta  closure_scheme\n")
-        for rank, flat_idx in enumerate(top_indices):
-            i, j = np.unravel_index(flat_idx, results["significance"].shape)
-            closures[rank] = scan_point_closure(results, flat_idx)
-            delta = closures[rank]["delta"]
-            if rank < N_TOP_EXPORT:
-                f.write(f"{rank} {results['score_cuts'][i]:.6g} {results['mjj_cuts'][j]:.6g} {results['significance'][i, j]:.6g} "
-                        f"{'-' if delta is None else f'{delta:.6g}'} {closures[rank]['scheme'] or '-'}\n")
     for rank, flat_idx in enumerate(top_indices):
         i, j = np.unravel_index(flat_idx, results["significance"].shape)
         score_cut = results["score_cuts"][i]
@@ -853,7 +846,7 @@ def write_abcd_datacards(histo_sig, histo_abcdbkg, histo_otherbkg, histo_dat, re
         lumi_name, lumi_kappa = LUMI_UNC[run]
         nuis_lines.append((lumi_name, [f"{lumi_kappa:.5g}" if c == 0 else "-" for r in "ABCD" for c in (0, 1)]))
         # ABCD non-closure on the region-A background: the data-driven closure only (no line if there is none)
-        closure = closures[rank]
+        closure = scan_point_closure(results, flat_idx)   # computed once by the guardrail, reused here
         if closure["delta"] is not None:
             nuis_lines.append((f"CMS_VBSVVH_{card_tag}_abcd_syst", ["-", f"{1 + closure['delta']:.5g}"] + ["-"]*6))
 
@@ -867,10 +860,10 @@ def write_abcd_datacards(histo_sig, histo_abcdbkg, histo_otherbkg, histo_dat, re
             f.write(f"#   luminosity: {LUMI_UNC[run][0]} {LUMI_UNC[run][1]} (total for {run})\n")
             if closure["delta"] is not None:
                 f.write(f"#   ABCD closure on the region-A background: data-driven (HIG-24-003), 1 + delta = {1 + closure['delta']:.5g}, scheme {closure['scheme']} ("
-                        + ", ".join(f"{k} r_mean {v['r_mean']:+.4f} in {v['n_steps']} steps" for k, v in closure["per_scheme"].items() if v["r_mean"] is not None)
-                        + ")\n")
+                        + closure_schemes_text(closure) + ")\n")
             else:
-                f.write(f"#   ABCD closure on the region-A background: none (no data, or no scheme with {CLOSURE_MIN_STEPS} steps with enough data), not written\n")
+                f.write(f"#   ABCD closure on the region-A background: none (no data, or no scheme with {CLOSURE_MIN_STEPS} steps with enough data), not written"
+                        + (f" ({closure_schemes_text(closure)})" if closure["per_scheme"] else "") + "\n")
             f.write( "\n")
             f.write( "# Data:\n")
             if has_data_est:

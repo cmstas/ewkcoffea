@@ -194,6 +194,7 @@ def main():
         up, nom = out.get(f"{run_tag}/A/{name}__{PDF_NAME}Up"), out[f"{run_tag}/A/{name}"]
         if up is not None: print(f"  {name}: PDF kappa in A = {up[0] / nom[0]:.4f}")
     print(f"  data-driven closure: delta = {closure['delta']:.6g} (scheme {closure['scheme']})")
+    print(f"Check the inputs with: python -m vbsvvh_stat validate {args.out_dir}/channel.yaml")
     print(f"vbsvvh-stat config: vbsvvh-stat run {args.out_dir}/result.yaml")
 
 
