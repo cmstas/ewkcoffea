@@ -249,6 +249,10 @@ class AnalysisProcessor(processor.ProcessorABC):
             "mass_z3cand"       : axis.Regular(180, -4, 200, name="mass_z3cand", label="m(third pair) [GeV]"),
             "mass_h_cand"       : axis.Regular(180, -5, 500, name="mass_h_cand", label="m(4l) Higgs candidate [GeV]"),
             "pt_lep_unpaired"   : axis.Regular(180, -4, 200, name="pt_lep_unpaired", label="pt of unpaired lepton after Z1 and Z2 selection (only relevant for 5l)"),
+            "m_5l_photon"       : axis.Regular(180, -4, 200, name="m_5l_photon",  label="m(e, photon) [GeV]"),
+            "m_5l_trigobj"      : axis.Regular(180, -4, 200, name="m_5l_trigobj", label="m(mu, trig obj) [GeV]"),
+            "m_5l_track"        : axis.Regular(180, -4, 200, name="m_5l_track",   label="m(lep, track) [GeV]"),
+
 
 
         }
@@ -880,6 +884,9 @@ class AnalysisProcessor(processor.ProcessorABC):
             "mass_z3cand" : mass_z3cand,
             "mass_h_cand" : mass_h_cand,
             "pt_lep_unpaired" : pt_lep_unpaired,
+            "m_5l_photon"  : rec["m_5l_photon"],
+            "m_5l_trigobj" : rec["m_5l_trigobj"],
+            "m_5l_track"   : rec["m_5l_track"],
 
             "mass_lj_min" :  mass_lj_min,
             "mass_lj_max" :  mass_lj_max,

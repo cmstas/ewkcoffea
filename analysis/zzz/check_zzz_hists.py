@@ -21,7 +21,7 @@ CLR_LST = {
     "ZZZ"   : "red",
     "ZH"    : "blue",
     "ZZ"    : "#F09B9B",
-    "ttZ"   : "#00D091",
+    "tXZ"   : "#00D091",
     "WZ"    : "#A39B2F",
     "other" : "#CDCDCD",
     "WZZ"   : "#CDF09B",
@@ -40,9 +40,10 @@ CAT_DICT = {
     #"5lx"              : True,
     #"4lx"              : False,
     #"4l_minmll"        : False,
-    #"4l_minmll_2z"     : False,
+    #"4l_minmll_2z"     : False, # AN presel plot
     #"4l_minmll_2z_0bt" : False, # What 5l & 6l build from
     #"4l_minmll_2z_4lx" : False, # What the 4l builds from
+    #"4l_minmll_2z_4lx_0bm" : False, # What the 4l builds from
 
     # CRs
     #"4l_minmll_1z_1bm"  : False,
@@ -50,9 +51,8 @@ CAT_DICT = {
     #"4l_minmll_2z_4lx_0bm_met40l": False,
 
     # ZZ+met
-    #"4l_minmll_2z_4lx_0bm"              : False,
-    #"4l_minmll_2z_4lx_0bm_met40"        : True,
-    ##"4l_minmll_2z_4lx_0bm_met40_NNp5l"  : False,
+    "4l_minmll_2z_4lx_0bm_met40"        : True, # TR
+    #"4l_minmll_2z_4lx_0bm_met40_NNp5l"  : False,
     #"4l_minmll_2z_4lx_0bm_met40_NNp5"   : True,
     ##"4l_minmll_2z_4lx_0bm_met40_NNp95"  : True,
     #"4l_minmll_2z_4lx_0bm_met40_NNbin1" : False, # SR
@@ -61,7 +61,7 @@ CAT_DICT = {
     #"4l_minmll_2z_4lx_0bm_met40_NNbin4" : True,  # SR
 
     # ZZ+bb
-    #"4l_minmll_2z_4lx_2j_2blm"        : True,
+    #"4l_minmll_2z_4lx_2j_2blm"        : True, # TR
     ##"4l_minmll_2z_4lx_2j_2blm_onZ"    : True,
     ##"4l_minmll_2z_4lx_2j_2blm_offZ"   : True,
     #"4l_minmll_2z_4lx_2j_2blm_NNp5l"  : False,
@@ -72,15 +72,15 @@ CAT_DICT = {
 
     # 5l
     #"4l_minmll_2z_0bt_5lx": True,
-    "4l_minmll_2z_0bt_5lx_photon": True, # SR
-    "4l_minmll_2z_0bt_5lx_trgobj": True, # SR
-    "4l_minmll_2z_0bt_5lx_isotrk": True, # SR
+    #"4l_minmll_2z_0bt_5lx_photon": True, # SR
+    #"4l_minmll_2z_0bt_5lx_trgobj": True, # SR
+    #"4l_minmll_2z_0bt_5lx_isotrk": True, # SR
 
     # 6l on-Z, off-Z, and other
     #"4l_minmll_2z_0bt_6l"           : True,
-    #"4l_minmll_2z_0bt_6l_2z"        : True, # SR
+    #"4l_minmll_2z_0bt_6l_2z"        : True,
     #"4l_minmll_2z_0bt_6l_2z_mh150l" : True, # SR
-    #"4l_minmll_2z_0bt_6l_3z"        : True,
+    #"4l_minmll_2z_0bt_6l_3z"        : True, # SR
     #"6l_other"                      : True,
     #"6l_other_mll"                  : True,
     #"6l_other_mll_0bt"              : True, # SR
